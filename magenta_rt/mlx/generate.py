@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""MLX inference / generation entry point for Magenta RealTime 2."""
+"""MLX inference / generation entry point for Magenta RealTime."""
 
 import logging
 import time
+from pathlib import Path
 
-from magenta_rt import paths
+from magenta_rt import MagentaRTMlx, MagentaRTA2AMlxfn, MagentaRTStdMlxfn
+from magenta_rt import audio, paths
 from magenta_rt.config import MUSICCOCA
 
 
@@ -31,32 +33,62 @@ def main(
     quantize_group_size: int | None = None,
     # control
     prompt: str = "disco funk",
-    temperature: float = 1.3,
-    top_k: int = 40,
-    cfg_musiccoca: float = 3.0,
+    temperature: float | None = None,
+    top_k: int | None = None,
+    cfg_musiccoca: float | None = None,
     cfg_notes: float = 0.1,
+    cfg_audio: float | None = None,
+    cfg_role: float | None = None,
     # utils
     checkpoint: str | None = None,
-    duration: float = 4.0,
+    duration: float | None = None,
     use_mlxfn: bool = True,
+    mlxfn_name: str | None = None,
+    use_a2a: bool = False,
+    input_audio: str | None = None,
+    role: str | None = None,
+    output: str | None = None,
 ):
-    cfg_scales = {
-        'musiccoca': cfg_musiccoca,
-        'notes': cfg_notes,
-        'drums': 1.0,
-    }
+    a2a_input = input_audio is not None
+    if a2a_input and not (use_a2a and use_mlxfn):
+        raise ValueError("--input-audio needs the A2A .mlxfn model (--use-a2a, --mlxfn).")
+    # With an input track, default to the recommended A2A settings.
+    if temperature is None:
+        temperature = 1.0 if a2a_input else 1.3
+    if top_k is None:
+        top_k = 30 if a2a_input else 40
+    if cfg_musiccoca is None:
+        cfg_musiccoca = 1.4 if a2a_input else 3.0
+    if cfg_audio is None:
+        cfg_audio = 0.6 if a2a_input else 1.0
+    if cfg_role is None:
+        cfg_role = 3.6 if a2a_input else 2.0
+
+    if use_a2a:
+        mlxfn_class = MagentaRTA2AMlxfn
+        cfg_scales = {
+            'musiccoca': cfg_musiccoca,
+            'audio': cfg_audio,
+            'role': cfg_role,
+        }
+    else:
+        mlxfn_class = MagentaRTStdMlxfn
+        cfg_scales = {
+            'musiccoca': cfg_musiccoca,
+            'notes': cfg_notes,
+            'drums': 1.0,
+        }
     
     if use_mlxfn:
-        from magenta_rt import MagentaRT2StdMlxfn
-        mrt = MagentaRT2StdMlxfn(
+        mrt = mlxfn_class(
             size=model_name,
+            mlxfn_name=mlxfn_name,
             temperature=temperature,
             top_k=top_k,
             cfg_scales=cfg_scales
         )
     else:
-        from magenta_rt import MagentaRT2Mlx
-        mrt = MagentaRT2Mlx(
+        mrt = MagentaRTMlx(
             size=model_name,
             checkpoint=checkpoint,
             temperature=temperature,
@@ -68,11 +100,23 @@ def main(
 
     embedding = mrt.embed_style(prompt, use_mapper=True)
 
-    frames = int(duration * 25)
-
     # --- Benchmark ---
-    start_time = time.time()
-    wav, state = mrt.generate(conditioning={MUSICCOCA.key: embedding}, frames=frames)
+    if a2a_input:
+        from magenta_rt.mlx.spectrostream.encode import SAMPLE_RATE, load_audio
+        wav_in = audio.Waveform(load_audio(input_audio), SAMPLE_RATE)
+        if duration is not None:
+            wav_in = wav_in[:int(duration * SAMPLE_RATE)]
+        start_time = time.time()
+        wav, state = mrt.generate(wav_in, style=embedding, role=role)
+        frames = state.frames_generated
+    else:
+        frames = int((4.0 if duration is None else duration) * 25)
+        start_time = time.time()
+        if use_a2a and use_mlxfn:
+            wav, state = mrt.generate(style=embedding, frames=frames,
+                                      style_rvq_levels=None, forced_silence_sec=0)
+        else:
+            wav, state = mrt.generate(conditioning={MUSICCOCA.key: embedding}, frames=frames)
     elapsed = time.time() - start_time
     ms_per_step = (elapsed / frames) * 1000
     print(f"Generated {frames} frames in {elapsed:.1f}s "
@@ -80,9 +124,16 @@ def main(
     print(f"Target: 25 steps/s, 40 ms/step for real-time")
 
     # --- Save output ---
-    out_path = paths.outputs_dir() / f"output_audio_mlx_{model_name}.wav"
+    if output is not None:
+        out_path = Path(output)
+    elif a2a_input:
+        out_path = paths.outputs_dir() / f"{Path(input_audio).stem}_{mlxfn_name or model_name}.wav"
+    elif use_mlxfn:
+        out_path = paths.outputs_dir() / f"output_audio_mlx_{mlxfn_name or model_name}_mlxfn.wav"
+    else:
+        out_path = paths.outputs_dir() / f"output_audio_mlx_{model_name}.wav"
     wav.write(str(out_path))
-    print(f"Saved to {out_path} ({duration}s of audio)")
+    print(f"Saved to {out_path} ({wav.seconds:.1f}s of audio)")
 
 
 if __name__ == "__main__":
@@ -91,7 +142,7 @@ if __name__ == "__main__":
 
     parser.add_argument("--model", default=paths.DEFAULT_MODEL_NAME, type=str,
                         help=f"Model variant name (default: {paths.DEFAULT_MODEL_NAME}).")
-    parser.add_argument("--bits", default=None, type=int, choices=[2, 3, 4, 5, 6, 8])
+    parser.add_argument("--bits", default=None, type=int, choices=[2, 3, 4, 5, 6, 8, 16, 32])
     parser.add_argument("--quantize-group-size", default=None, type=int,
         help="Only matters if `--bits` is set.")
     parser.add_argument("--prompt", default=None, type=str, help="Text conditioning for MusicCoCa.")

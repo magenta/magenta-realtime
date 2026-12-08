@@ -4,8 +4,8 @@ By default, every `deploy_*` target signs the built bundle with an ad-hoc
 signature (`CODESIGN_IDENTITY=-`). That's fine on your own machine, but macOS
 Gatekeeper will block ad-hoc bundles from launching anywhere else.
 
-The distributable apps — MRT AUv3, MRT Standalone, Jam, and
-Collider — share the same workflow. Pick one of the two paths below.
+The distributable apps — MRT AUv3, MRT Standalone, Jam, Collider, and
+Hello A2A — share the same workflow. Pick one of the two paths below.
 
 ## Ad-hoc (free, requires recipient cooperation)
 
@@ -50,10 +50,19 @@ export MAGENTART_DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)"
 
 # C. Configure and run the script
 uv run cmake . -B build
-bash examples/scripts/notarize-all.sh
+bash examples/scripts/notarize-all.sh [--keychain-profile <profile-name>]
 ```
 
-All finalized `.zip` files will land in your `build/` directory.
+* `--keychain-profile`: *(Optional)* The name of the keychain credentials profile to use for notarization. Defaults to `"notarytool-creds"`.
+
+Upon completion, separate, notarized `.zip` files will be output to your `build/` directory:
+* `MRT2_AU.zip` (AUv3 Plugin Host)
+* `MRT2_Standalone.zip` (Standalone version of AUv3)
+* `MRT2_Jam.zip` (Jam App)
+* `MRT2_Collider.zip` (Collider App)
+* `MRT2_Max.zip` (Max MSP External)
+* `MRT2_Pd.zip` (Pure Data External)
+* `MRT2_SuperCollider.zip` (SuperCollider UGen)
 
 ### 2. Build & Notarize Specific Applications
 
@@ -67,10 +76,11 @@ export MAGENTART_DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)"
 uv run cmake . -B build
 
 # C. Build, sign, and notarize the target:
-uv run cmake --build build --target notarize_mrt2_au          # AUv3 Plugin
-uv run cmake --build build --target notarize_mrt2_standalone  # Standalone App
-uv run cmake --build build --target notarize_mrt2_jam         # Jam App
-uv run cmake --build build --target notarize_mrt2_collider    # Collider App
+uv run cmake --build build --target notarize_mrt2_au          # MRT2 (AU)
+uv run cmake --build build --target notarize_mrt2_standalone  # MRT2
+uv run cmake --build build --target notarize_mrt2_jam         # MRT2 - Jam
+uv run cmake --build build --target notarize_mrt2_collider    # MRT2 - Collider
+uv run cmake --build build --target notarize_mrt3_hello_a2a   # MRT3 - Hello A2A
 ```
 
 *(Note: If you want to pin a specific identity to a single build folder without exporting an environment variable, pass `-DCODESIGN_IDENTITY="..."` to CMake instead.)*

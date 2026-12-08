@@ -24,7 +24,7 @@
 //   --target benchmark_mlxfn -j10
 //
 // Run:
-//   ./benchmark_build/benchmark_mlxfn [model_dir] [num_steps]
+//   ./benchmark_build/benchmark_mlxfn [model_dir] [num_steps] [num_cfgs]
 
 #include <mlx/mlx.h>
 
@@ -89,7 +89,12 @@ static mx::array make_cond_input() {
 
 /// Build negative conditioning arrays.
 /// Returns {neg_musiccoca, neg_notes}
-static std::vector<mx::array> make_neg_inputs() {
+static std::vector<mx::array> make_neg_inputs(int num_cfgs) {
+  std::vector<mx::array> result;
+  if (num_cfgs <= 0) {
+    return result;
+  }
+
   int cond_size = kCondTokenSize;
 
   int musiccoca[] = {679, 132, 480, 389, 160, 1010,
@@ -105,16 +110,18 @@ static std::vector<mx::array> make_neg_inputs() {
   std::vector<int> neg_notes(cond_size, -1 + kNumReservedTokens);
 
   // neg_musiccoca keeps notes, neg_notes keeps musiccoca
-  for (int i = 0; i < 12; ++i)
-    neg_notes[i] = musiccoca[i] + kNumReservedTokens;
   for (int i = 0; i < 128; ++i)
     neg_musiccoca[12 + i] = notes[i] + kNumReservedTokens;
+  for (int i = 0; i < 12; ++i)
+    neg_notes[i] = musiccoca[i] + kNumReservedTokens;
 
-  std::vector<mx::array> result;
-
+  // Order matches export.py: musiccoca first, then notes/audio
   result.push_back(
       mx::array(neg_musiccoca.data(), {1, 1, cond_size}, mx::int32));
-  result.push_back(mx::array(neg_notes.data(), {1, 1, cond_size}, mx::int32));
+
+  if (num_cfgs >= 2) {
+    result.push_back(mx::array(neg_notes.data(), {1, 1, cond_size}, mx::int32));
+  }
 
   return result;
 }
@@ -193,8 +200,8 @@ static std::pair<mx::array, std::vector<mx::array>> run_step(
   args.push_back(mx::array({cfg_notes}));
   args.push_back(mx::array({cfg_drums}));
   args.insert(args.end(), neg_arrays.begin(), neg_arrays.end());
-  args.push_back(
-      mx::zeros({1, 0, dynamic_rvq_depth}, mx::int32)); // forced_tokens
+  args.push_back(mx::full({1, dynamic_rvq_depth}, -1,
+                          mx::int32)); // forced_tokens (-1 = use sampled)
   args.insert(args.end(), state.begin(), state.end());
 
   auto outputs = fn(args);
@@ -209,6 +216,7 @@ int main(int argc, char *argv[]) {
   // Parse arguments: benchmark_mlxfn [model_dir] [num_steps]
   std::string model_dir = "resources";
   int num_steps = kDefaultNumSteps;
+  int num_cfgs = 2;
 
   // Scan for positional args
   std::vector<std::string> positional;
@@ -220,6 +228,8 @@ int main(int argc, char *argv[]) {
     model_dir = positional[0];
   if (positional.size() >= 2)
     num_steps = std::atoi(positional[1].c_str());
+  if (positional.size() >= 3)
+    num_cfgs = std::atoi(positional[2].c_str());
 
   // Strip trailing slashes
   while (!model_dir.empty() && model_dir.back() == '/')
@@ -240,6 +250,12 @@ int main(int argc, char *argv[]) {
   printf("  Model:       %s\n", mlxfn_path.c_str());
   printf("  State:       %s\n", state_path.c_str());
   printf("  Num steps:   %d\n", num_steps);
+  // MRT_BENCH_CPU=1 runs on the CPU, e.g. on CI runners whose virtual GPU
+  // times out on Metal work.
+  if (std::getenv("MRT_BENCH_CPU")) {
+    mx::set_default_device(mx::Device::cpu);
+    printf("  Device:      cpu (MRT_BENCH_CPU)\n");
+  }
   printf("───────────────────────────────────────────────────────────────\n\n");
 
   // ── Load model ──────────────────────────────────────────────────────
@@ -273,7 +289,7 @@ int main(int argc, char *argv[]) {
 
   // ── Build conditioning input ────────────────────────────────────────
   auto cond = make_cond_input();
-  auto neg_arrays = make_neg_inputs();
+  auto neg_arrays = make_neg_inputs(num_cfgs);
 
   // ── Diagnostic: run one step from initial state and print output ────
   {

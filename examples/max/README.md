@@ -48,7 +48,7 @@ In Max:
    produces audio at 48 kHz; running Max at 44.1 kHz makes output play ~8.8% slow.
 2. Drop `[mrt2~]` in a patcher and wire its two outlets to `[ezdac~]`.
    On creation the external automatically loads resources and the default
-   model (`mrt2_base`) from `~/Documents/Magenta/magenta-rt-v2/`. You can
+   model (`mrt2_base`) from `~/Documents/Magenta/magenta-rt-v3/`. You can
    override via creation args (`[mrt2~ /path/to/resources /path/to/model.mlxfn]`)
    or messages (`assets <dir>`, `model <path>`).
 3. Send a prompt:

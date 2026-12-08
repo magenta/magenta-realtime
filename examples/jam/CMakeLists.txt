@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Jam standalone macOS app.
-# Resources (musiccoca, spectrostream) are loaded from ~/Documents/Magenta/magenta-rt-v2/resources/
+# Resources (musiccoca, spectrostream) are loaded from ~/Documents/Magenta/magenta-rt-v3/resources/
 # at runtime — see examples/common/cpp/magenta_paths.h.
 
 set(APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../common/assets/AppIcon.icns")
@@ -23,8 +23,15 @@ add_executable(mrt2_jam MACOSX_BUNDLE
     JamApp.mm
     JamAppController.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/cpp/magenta_paths.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaBaseWebView.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaDevServerProbe.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaWebHostController.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaAudioFile.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaBaseAppController.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaModelManager.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaModelDownloader.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaUpdateChecker.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaOnboarding.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaSettings.mm
     ${APP_ICON}
 )
@@ -78,6 +85,8 @@ add_custom_target(deploy_mrt2_jam
     COMMAND ${CMAKE_COMMAND} -E copy
         "${mlx_BINARY_DIR}/mlx/backend/metal/kernels/mlx.metallib"
         "$<TARGET_BUNDLE_DIR:mrt2_jam>/Contents/MacOS/mlx.metallib"
+    COMMAND sh "${CMAKE_SOURCE_DIR}/examples/scripts/stamp-version.sh"
+        "$<TARGET_BUNDLE_DIR:mrt2_jam>/Contents/Info.plist"
     # Sign inside-out: nested mlx.metallib first, then the outer bundle.
     COMMAND codesign ${CODESIGN_FLAGS}
         "$<TARGET_BUNDLE_DIR:mrt2_jam>/Contents/MacOS/mlx.metallib"

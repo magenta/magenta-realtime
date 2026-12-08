@@ -28,9 +28,11 @@ Usage:
 
 import argparse
 import datetime
+import importlib.metadata
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -48,6 +50,41 @@ def git_sha():
         capture_output=True, text=True,
     )
     return r.stdout.strip() if r.returncode == 0 else "unknown"
+
+
+def prune_old_exports(bench_dir, keep_name, prefix):
+    """Delete exports in bench_dir whose name starts with prefix, except keep_name.
+
+    Each tracked run exports a fresh model (~0.5 GB for mrt2_small, ~2.5 GB
+    for A2A). The log keeps latency and samples, so only the newest export of
+    each model is kept, for alternating A/B runs with
+    `./benchmark_build/benchmark_mlxfn{,_a2a} <dir>`.
+    """
+    removed = []
+    for name in sorted(os.listdir(bench_dir)):
+        path = os.path.join(bench_dir, name)
+        if name == keep_name or not name.startswith(prefix) or not os.path.isdir(path):
+            continue
+        shutil.rmtree(path)
+        removed.append(name)
+    if removed:
+        print(f"🧹 Removed {len(removed)} older export(s) in {bench_dir}: {', '.join(removed)}")
+    return removed
+
+
+def mlx_python_version():
+    """mlx version of this interpreter (assumed to be the env that runs `mrt`)."""
+    return importlib.metadata.version("mlx")
+
+
+def mlx_cpp_version():
+    """mlx version the benchmark binary is built against (from FetchContent)."""
+    header = "benchmark_build/_deps/mlx-src/mlx/version.h"
+    with open(header) as f:
+        text = f.read()
+    parts = [re.search(rf"#define MLX_VERSION_{p} (\d+)", text).group(1)
+             for p in ("MAJOR", "MINOR", "PATCH")]
+    return ".".join(parts)
 
 
 def run_cmd(cmd, capture=False):
@@ -109,6 +146,9 @@ def main():
     p.add_argument("--steps", type=int, default=100, help="Benchmark steps (default: 100)")
     p.add_argument("--note", default="", help="Optional note for this run")
     p.add_argument("--chip", default="M4 Pro", help="Mac chip type (default: M4 Pro)")
+    p.add_argument("--keep-exports", action="store_true", default=False,
+                   help="Keep older exports of this model in outputs/bench_track "
+                        "(default: keep only the newest)")
     args = p.parse_args()
 
     now = datetime.datetime.now().isoformat(timespec="seconds")
@@ -173,7 +213,7 @@ def main():
 
     # ── 3) Benchmark ──────────────────────────────────────────────────────
     print("━━━ [3/3] Benchmark ━━━")
-    bench_cmd = [BENCHMARK_BIN, model_dir, str(args.steps)]
+    bench_cmd = [BENCHMARK_BIN, model_dir, str(args.steps), str(DEFAULT_NUM_CFGS)]
     rc, output = run_cmd(bench_cmd, capture=True)
     if rc != 0:
         sys.exit(f"❌ Benchmark failed (exit {rc})")
@@ -187,6 +227,8 @@ def main():
         "bits": args.bits,
         "num_steps": args.steps,
         "chip": args.chip,
+        "mlx_python": mlx_python_version(),
+        "mlx_cpp": mlx_cpp_version(),
         "latency": latency,
         "last_10_samples": samples,
         "status": status,
@@ -199,6 +241,9 @@ def main():
         f.write(json.dumps(record) + "\n")
 
     print(f"\n✅ Logged to {LOG_FILE}")
+
+    if not skip_export and not args.keep_exports:
+        prune_old_exports(BENCH_DIR, output_name, f"{MODEL_PREFIX}_int{args.bits}_rvq12_")
 
 
 if __name__ == "__main__":

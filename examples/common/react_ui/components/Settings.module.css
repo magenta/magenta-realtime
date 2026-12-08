@@ -1,0 +1,65 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  color: #fff;
+  height: 100%;
+  flex: 1;
+}
+
+.knobsCenterWrapper {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.knobsGrid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.togglesContainer {
+  margin-top: 18px;
+  display: flex;
+  padding: 18px;
+  padding-bottom: 12px;
+  gap: 24px;
+}
+
+.toggleColumn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.resetContainer {
+  margin-top: auto;
+  padding-top: 16px;
+  display: flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.resetButton {
+  padding-left: 24px !important;
+  padding-right: 24px !important;
+  padding-top: 4.8px !important;
+  padding-bottom: 4.8px !important;
+  border-radius: 20px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.8px !important;
+  background: rgba(255, 255, 255, 0.05) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: rgba(255, 255, 255, 0.7) !important;
+  font-family: 'Google Sans Text', system-ui, sans-serif !important;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.1) !important;
+    color: #fff !important;
+    border-color: rgba(255, 255, 255, 0.18) !important;
+  }
+}

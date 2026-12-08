@@ -40,8 +40,10 @@ logger = logging.getLogger(__name__)
 NUM_RESERVED_TOKENS = 6
 
 
-def discretize_cfg(value: float, step: float, max_bin: int) -> int:
-  """Map a CFG scale in [-1.0, 7.0] to a discrete conditioning token index.
+def discretize_cfg(
+    value: float, step: float, max_bin: int, min_value: float = -1.0
+) -> int:
+  """Map a CFG scale to a discrete conditioning token index.
 
   Used by the in-process generate path. The exported MLX ``.mlxfn`` bins the
   same scales with the equivalent MLX ops in ``_discretize_cfg_token()``
@@ -52,15 +54,17 @@ def discretize_cfg(value: float, step: float, max_bin: int) -> int:
   differ by one bin.
 
   Args:
-    value: CFG scale; clamped to [-1.0, 7.0].
+    value: CFG scale; clamped to [min_value, min_value + step * max_bin].
     step: Quantization step (0.2 for musiccoca/notes, 1.0 for drums).
     max_bin: Largest valid token index (40 for musiccoca/notes, 8 for drums).
+    min_value: CFG scale of token 0 (TokensConfig.cfg_min).
 
   Returns:
     Token index in [0, max_bin].
   """
-  clamped = max(-1.0, min(7.0, value))
-  bin_index = int(round((clamped - (-1.0)) / step))
+  max_value = min_value + step * max_bin
+  clamped = max(min_value, min(max_value, value))
+  bin_index = int(round((clamped - min_value) / step))
   return max(0, min(max_bin, bin_index))
 
 
@@ -93,12 +97,12 @@ def convert_from_unique_codes(
   return (tokens - NUM_RESERVED_TOKENS) % codebook_size
 
 
-class MagentaRT2Sampler(sl.SerialCombinatorMixin, sl.Emitting):
+class MagentaRTSampler(sl.SerialCombinatorMixin, sl.Emitting):
   """A sampler that samples tokens from a depthformer and decodes them into waveforms."""
 
   @dataclasses.dataclass(frozen=True)
   class Config(sl.SequenceLayerConfig):
-    """Config for MagentaRT2Sampler."""
+    """Config for MagentaRTSampler."""
 
     depthformer: depthformer.EncoderDecoder.Config
     spectrostream: spectrostream.SpectroStream.Config
@@ -108,21 +112,17 @@ class MagentaRT2Sampler(sl.SerialCombinatorMixin, sl.Emitting):
 
     # Sampler outputs:
     int16_outputs: bool = True
-    forced_spectrostream_outputs_key: str | None = 'forced_spectrostream_outputs'
-    # When set, the forced_spectrostream_outputs will be transformed from the
-    # raw SpectroStream non-unique values to the depthformer output format.
-    transform_forced_spectrostream_outputs: bool = True
 
     name: str | None = None
 
-    def make(self) -> 'MagentaRT2Sampler':
-      return MagentaRT2Sampler(self, name=self.name)
+    def make(self) -> 'MagentaRTSampler':
+      return MagentaRTSampler(self, name=self.name)
 
   cfg: Config
 
   def setup(self):
     self.depthformer = self.cfg.depthformer.make()
-    # TODO(kehanghan): change to self.spectrostream after checkpoint field renaming.
+    # Named `soundstream` to match the checkpoint parameter names.
     self.soundstream = self.cfg.spectrostream.make()
     assert self.cfg.spectrostream.quantizer is not None
     assert self.soundstream.quantizer is not None
@@ -155,7 +155,7 @@ class MagentaRT2Sampler(sl.SerialCombinatorMixin, sl.Emitting):
 
 
 NotesArray = list[int] | np.ndarray
-MagentaRT2State = sl.State
+MagentaRTState = sl.State
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +165,7 @@ MagentaRT2State = sl.State
 _CHECKPOINT_REGISTRY: dict[str, str] = {
     'mrt2_base': 'mrt2_base.safetensors',
     'mrt2_small': 'mrt2_small.safetensors',
+    'mrt3_base': 'mrt3_base.safetensors',
 }
 
 
@@ -175,12 +176,12 @@ def _load_jax_weights(path) -> dict:
   return flaxtu.unflatten_dict(nested_dict)
 
 
-class MagentaRT2System:
-  """A MagentaRT2 streaming system that takes style and notes inputs and generates audio.
+class MagentaRTSystem:
+  """A Magenta RT streaming system that takes style and notes inputs and generates audio.
 
   Example::
 
-      mrt = MagentaRT2System(size='mrt2_base')
+      mrt = MagentaRTSystem(size='mrt2_base')
       embedding = mrt.embed_style('disco funk')
       wav, state = mrt.generate(style=embedding, frames=25)
   """
@@ -204,9 +205,8 @@ class MagentaRT2System:
       temperature: Sampling temperature.
       top_k: Top-k sampling threshold.
       cfg_scales: Classifier-free guidance scale for the different inputs.
-          Standard models need musiccoca, notes, and drums.
-          Note: The CFG scales don't expand the inference batch but are used
-          as additional conditioning tokens.
+          Standard models need musiccoca, notes, and drums, while A2A models
+          need musiccoca, audio.
     """
     self._model = model_configs.get_model_class(size)()
     self._size = size
@@ -219,7 +219,7 @@ class MagentaRT2System:
         use_unique_codes=False,
     )
     self._sample_rate = int(spectrostream_config.audio_sample_rate)
-    self._sampler = MagentaRT2Sampler.Config(
+    self._sampler = MagentaRTSampler.Config(
         depthformer=depthformer_config,
         spectrostream=spectrostream_config,
     ).make()
@@ -349,6 +349,7 @@ class MagentaRT2System:
       conditioning sequences.
     """
     cond_list = []
+    offsets = []
 
     # Merge class defaults with passed overrides
     scales = self.cfg_scales.copy() if self.cfg_scales else {}
@@ -368,13 +369,14 @@ class MagentaRT2System:
           token = discretize_cfg(
             scales.get(scale_key, 3.0),
             cfg.step,
-            cfg.codebook_size - 1
+            cfg.codebook_size - 1,
+            cfg.cfg_min,
           )
           tokens.append(token)
         
         tokens = tokens[:cfg.rvq_truncation_level]
       
-      # Otherwise, use default unconditioned tokens
+      # Otherwise default unconditioned token
       else:
         tokens = [-1] * cfg.rvq_truncation_level
 
@@ -383,11 +385,10 @@ class MagentaRT2System:
           f' got {len(tokens)}'
       )
       cond_list.extend(tokens)
-
-    offset = NUM_RESERVED_TOKENS + 1  # +1 for dropout token
+      offsets.extend([cfg.token_offset] * len(tokens))
 
     # Positive conditioning.
-    cond = np.array(cond_list, dtype=np.int32) + offset
+    cond = np.array(cond_list, dtype=np.int32) + np.array(offsets, dtype=np.int32)
     block = sl.Sequence.from_values(cond.reshape(1, 1, -1))
 
     temperature = self.temperature if temperature is None else temperature
@@ -405,8 +406,8 @@ class MagentaRT2System:
       temperature: float | None = None,
       top_k: int | None = None,
       frames: int = 25,
-      state: MagentaRT2State | None = None,
-  ) -> tuple[audio.Waveform, MagentaRT2State]:
+      state: MagentaRTState | None = None,
+  ) -> tuple[audio.Waveform, MagentaRTState]:
     """Generate audio from style conditioning.
 
     Args:

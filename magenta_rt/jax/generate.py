@@ -12,13 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""JAX inference / generation entry point for Magenta RealTime 2."""
+"""JAX inference / generation entry point for Magenta RealTime."""
 
 import logging
 import time
 
 from magenta_rt import paths
-from magenta_rt import MagentaRT2Jax
+from magenta_rt import MagentaRTJax
 from magenta_rt.config import MUSICCOCA
 
 logging.basicConfig(level=logging.INFO, force=True)
@@ -32,17 +32,25 @@ def main(
     top_k: int = 40,
     cfg_musiccoca: float = 3.0,
     cfg_notes: float = 0.1,
+    cfg_audio: float = 1.0,
     # utils
     checkpoint: str | None = None,
     duration: float = 4.0,
+    use_a2a: bool = False,
 ):
-    cfg_scales = {
-        'musiccoca': cfg_musiccoca,
-        'notes': cfg_notes,
-        'drums': 1.0,
-    }
+    if use_a2a:
+        cfg_scales = {
+            'musiccoca': cfg_musiccoca,
+            'audio': cfg_audio,
+        }
+    else:
+        cfg_scales = {
+            'musiccoca': cfg_musiccoca,
+            'notes': cfg_notes,
+            'drums': 1.0,
+        }
 
-    mrt = MagentaRT2Jax(
+    mrt = MagentaRTJax(
         size=model_name,
         checkpoint=checkpoint,
         temperature=temperature,
@@ -80,12 +88,19 @@ if __name__ == "__main__":
     parser.add_argument("--top-k", default=40, type=int)
     parser.add_argument("--cfg-musiccoca", default=3.0, type=float)
     parser.add_argument("--cfg-notes", default=1.0, type=float)
+    parser.add_argument("--cfg-audio", default=1.0, type=float)
     parser.add_argument("--duration", default=4.0, type=float, help="Duration in seconds.")
     parser.add_argument(
         '--checkpoint',
         default=None,
         type=str,
         help='Checkpoint filename in checkpoints/ directory.'
+    )
+    parser.add_argument(
+        '--use-a2a',
+        action="store_true",
+        default=False,
+        help='Use Audio-To-Audio model.'
     )
     args = parser.parse_args()
 
@@ -96,6 +111,8 @@ if __name__ == "__main__":
         top_k=args.top_k,
         cfg_musiccoca=args.cfg_musiccoca,
         cfg_notes=args.cfg_notes,
+        cfg_audio=args.cfg_audio,
         checkpoint=args.checkpoint,
         duration=args.duration,
+        use_a2a=args.use_a2a,
     )

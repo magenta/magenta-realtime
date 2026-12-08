@@ -195,6 +195,7 @@ public:
     }
     std::string get_cached_text(int index) { return engine_.get_cached_text(index); }
     int get_text_encoder_status() const { return engine_.get_text_encoder_status(); }
+    void set_prompt_completion_callback(std::function<void(int)> cb) { engine_.set_prompt_completion_callback(std::move(cb)); }
     int get_prompt_status(int index) const { return engine_.get_prompt_status(index); }
     int get_quantizer_status() const { return engine_.get_quantizer_status(); }
     std::vector<std::string> get_logs() { return engine_.get_logs(); }

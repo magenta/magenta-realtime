@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.abspath('..'))
 
 # -- Project information -----------------------------------------------------
 
-project = 'Magenta RealTime 2'
+project = 'Magenta RealTime 3'
 copyright = '2026 Google LLC'  # pylint: disable=redefined-builtin
 author = 'Google LLC'
 

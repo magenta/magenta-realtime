@@ -23,3 +23,10 @@ AGENTS.md
 .idea
 .vscode/*.json
 *.code-workspace
+
+# Temporary comparison builds
+examples/mrt2/auv3/legacy/
+build_mc_*/
+
+# Lock files are not committed; pyproject.toml is the source of truth.
+uv.lock

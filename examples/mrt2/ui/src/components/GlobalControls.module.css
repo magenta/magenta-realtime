@@ -1,0 +1,30 @@
+.container {
+  display: flex;
+  align-items: center;
+  padding: 20px 16px;
+  gap: 16px;
+  flex-shrink: 0;
+  position: relative;
+  border: 1px solid var(--bg-light, #36373A);
+  border-radius: 14px;
+}
+
+.resetBtn {
+  position: absolute !important;
+  top: 3px !important;
+  right: 3px !important;
+  padding: 4px !important;
+  opacity: 0.35;
+}
+
+.resetIcon {
+  font-size: 16px;
+  color: #FFF;
+}
+
+.toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-left: 8px;
+}

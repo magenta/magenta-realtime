@@ -37,6 +37,7 @@
 #include <optional>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -47,6 +48,8 @@
 
 #include "sentencepiece_processor.h"
 #include "tensorflow/lite/c/c_api.h"
+#include "tensorflow/lite/schema/schema_generated.h"
+#include "tensorflow/lite/delegates/xnnpack/xnnpack_delegate.h"
 
 #include "numpy_random_state.h"
 
@@ -58,6 +61,9 @@ namespace mx = mlx::core;
 namespace {
 
 using detail::NumpyRandomState;
+
+/// Entries per MusicCoCa RVQ codebook.
+constexpr int kMusicCoCaCodebookSize = 1024;
 
 } // namespace
 
@@ -116,6 +122,7 @@ struct MLXEngine::Impl {
   void set_text_prompts(const std::vector<std::string> &texts,
                         const std::vector<float> &weights);
   void set_musiccoca_tokens_masked();
+  std::vector<int> get_musiccoca_tokens() const;
   void add_log(const std::string &msg);
   std::vector<std::string> get_logs();
   bool reblend_musiccoca_tokens(const float *weights, int count,
@@ -142,6 +149,12 @@ struct MLXEngine::Impl {
   // if the mapper isn't loaded. Mirrors musiccoca.py's mapper path.
   bool apply_mapper(float *embedding);
   bool quantize_embedding(const float *embedding, std::vector<int> &out_tokens);
+  // Extracts the RVQ codebooks from the quantizer .tflite into
+  // rvq_codebooks_. Returns false (leaving rvq_codebooks_ empty) if the
+  // graph doesn't have the expected structure.
+  bool load_rvq_codebooks(const std::string &quantizer_path);
+  bool dequantize_tokens(const int *tokens, std::size_t count,
+                         float *out_embedding) const;
   void fetch_musiccoca_tokens(const std::vector<std::string> &texts,
                               const std::vector<float> &weights);
   void start_inference_thread_if_needed();
@@ -193,9 +206,39 @@ struct MLXEngine::Impl {
       std::make_unique<MidiNoteTracker>();
   std::atomic<bool> drumless_{false};
   std::atomic<int> onset_mode_{0}; // 0=MaskOnsets, 1=UnmaskOnsets
+  std::atomic<bool> use_musiccoca_mapper_{true};
 
   // --- Model configuration ---
   int seed_tensor_idx_ = -1;
+  // CFG negative inputs the export takes (neg_musiccoca, neg_notes), from its
+  // `signature_num_negative_inputs` metadata. Exports made without CFG take
+  // none.
+  int num_negative_inputs_ = 2;
+
+  // persistent_args_ layout: [cond, temperature, top_k,
+  // cfg_musiccoca, cfg_notes, cfg_drums, <negatives>, forced_tokens, *state].
+  int state_start() const { return 3 + 3 + num_negative_inputs_ + 1; }
+
+  // MLX ties default streams to the thread that created them, but the model
+  // is loaded on one thread and run on the inference thread. All model work
+  // therefore runs on these streams, which any thread may use but not
+  // concurrently, hence the mutex.
+  mx::Stream gpu_stream_ = mx::new_thread_unsafe_stream(mx::Device::gpu);
+  mx::Stream cpu_stream_ = mx::new_thread_unsafe_stream(mx::Device::cpu);
+  std::recursive_mutex mlx_mutex_;
+  struct OnEngineStream {
+    std::lock_guard<std::recursive_mutex> lock;
+    mx::Stream prev_gpu = mx::default_stream(mx::Device::gpu);
+    mx::Stream prev_cpu = mx::default_stream(mx::Device::cpu);
+    explicit OnEngineStream(Impl &impl) : lock(impl.mlx_mutex_) {
+      mx::set_default_stream(impl.gpu_stream_);
+      mx::set_default_stream(impl.cpu_stream_);
+    }
+    ~OnEngineStream() {
+      mx::set_default_stream(prev_gpu);
+      mx::set_default_stream(prev_cpu);
+    }
+  };
 
   // --- MusicCoCa async token state ---
   mutable std::mutex musiccoca_mutex_;
@@ -210,6 +253,7 @@ struct MLXEngine::Impl {
   bool has_pending_musiccoca_ = false;
   std::vector<std::string> pending_texts_;
   std::vector<float> pending_weights_;
+  std::function<void(int)> prompt_completion_cb_;
 
   std::mutex log_mutex_;
   std::vector<std::string> log_lines_;
@@ -243,9 +287,27 @@ struct MLXEngine::Impl {
   TfLiteInterpreterOptions *music_encoder_options_ = nullptr;
   TfLiteInterpreter *music_encoder_interpreter_ = nullptr;
 
+  // TFLite interpreters are not thread-safe. The prompt worker and callers
+  // of the synchronous embedding API (encode_audio_embedding,
+  // quantize_musiccoca_embedding) may use these concurrently.
+  std::mutex audio_tower_mutex_; // audio_preprocessor_ + music_encoder_
+  std::mutex quantizer_mutex_;   // quantizer_
+
+  // MusicCoCa RVQ codebooks, [kMusicCoCaRVQLevels][kMusicCoCaCodebookSize]
+  // [kMusicCoCaEmbeddingDim], extracted from the quantizer model by
+  // init_assets. Empty if extraction failed. Written only by init_assets.
+  std::vector<float> rvq_codebooks_;
+  // XNNPACK delegates of the interpreters above, one per interpreter. Delete
+  // only after every interpreter is deleted.
+  std::vector<TfLiteDelegate *> xnnpack_delegates_;
+  // Options with 1 thread and a new XNNPACK delegate attached.
+  TfLiteInterpreterOptions *make_tflite_options();
+  void delete_xnnpack_delegates();
+
   sentencepiece::SentencePieceProcessor *tokenizer_ = nullptr;
 
-  std::unordered_map<std::string, std::vector<float>> text_embedding_cache_;
+  std::unordered_map<std::string, std::vector<float>> text_embedding_cache_mapped_;
+  std::unordered_map<std::string, std::vector<float>> text_embedding_cache_unmapped_;
 
   // --- PCA corpus ---
   float pca_components_[kMaxPCAComponents][kMusicCoCaEmbeddingDim] = {};
@@ -258,6 +320,27 @@ struct MLXEngine::Impl {
 };
 
 MLXEngine::Impl::~Impl() { unload(); }
+
+TfLiteInterpreterOptions *MLXEngine::Impl::make_tflite_options() {
+  TfLiteXNNPackDelegateOptions xnn_options =
+      TfLiteXNNPackDelegateOptionsDefault();
+  xnn_options.num_threads = 1;
+  TfLiteDelegate *delegate = TfLiteXNNPackDelegateCreate(&xnn_options);
+  if (!delegate)
+    throw std::runtime_error("failed to create XNNPACK delegate");
+  xnnpack_delegates_.push_back(delegate);
+
+  TfLiteInterpreterOptions *options = TfLiteInterpreterOptionsCreate();
+  TfLiteInterpreterOptionsSetNumThreads(options, 1);
+  TfLiteInterpreterOptionsAddDelegate(options, delegate);
+  return options;
+}
+
+void MLXEngine::Impl::delete_xnnpack_delegates() {
+  for (TfLiteDelegate *delegate : xnnpack_delegates_)
+    TfLiteXNNPackDelegateDelete(delegate);
+  xnnpack_delegates_.clear();
+}
 
 bool MLXEngine::Impl::init_assets(const char *resource_dir,
                                   const char *model_subfolder) {
@@ -300,6 +383,28 @@ bool MLXEngine::Impl::init_assets(const char *resource_dir,
     mapper_options_ = nullptr;
     mapper_model_ = nullptr;
 
+    if (audio_preprocessor_interpreter_)
+      TfLiteInterpreterDelete(audio_preprocessor_interpreter_);
+    if (audio_preprocessor_options_)
+      TfLiteInterpreterOptionsDelete(audio_preprocessor_options_);
+    if (audio_preprocessor_model_)
+      TfLiteModelDelete(audio_preprocessor_model_);
+    audio_preprocessor_interpreter_ = nullptr;
+    audio_preprocessor_options_ = nullptr;
+    audio_preprocessor_model_ = nullptr;
+
+    if (music_encoder_interpreter_)
+      TfLiteInterpreterDelete(music_encoder_interpreter_);
+    if (music_encoder_options_)
+      TfLiteInterpreterOptionsDelete(music_encoder_options_);
+    if (music_encoder_model_)
+      TfLiteModelDelete(music_encoder_model_);
+    music_encoder_interpreter_ = nullptr;
+    music_encoder_options_ = nullptr;
+    music_encoder_model_ = nullptr;
+
+    delete_xnnpack_delegates();
+
     add_log("[MLXEngine] init_assets called. dir=" + dir + ", sub=" + sub);
     // Load tokenizer
     tokenizer_ = new sentencepiece::SentencePieceProcessor();
@@ -325,8 +430,7 @@ bool MLXEngine::Impl::init_assets(const char *resource_dir,
       add_log(err);
       return false;
     }
-    text_encoder_options_ = TfLiteInterpreterOptionsCreate();
-    TfLiteInterpreterOptionsSetNumThreads(text_encoder_options_, 1);
+    text_encoder_options_ = make_tflite_options();
     text_encoder_interpreter_ =
         TfLiteInterpreterCreate(text_encoder_model_, text_encoder_options_);
     TfLiteInterpreterAllocateTensors(text_encoder_interpreter_);
@@ -342,11 +446,22 @@ bool MLXEngine::Impl::init_assets(const char *resource_dir,
       add_log(err);
       return false;
     }
-    quantizer_options_ = TfLiteInterpreterOptionsCreate();
-    TfLiteInterpreterOptionsSetNumThreads(quantizer_options_, 1);
+    quantizer_options_ = make_tflite_options();
     quantizer_interpreter_ =
         TfLiteInterpreterCreate(quantizer_model_, quantizer_options_);
     TfLiteInterpreterAllocateTensors(quantizer_interpreter_);
+
+    // Codebooks for dequantization. Optional: only the embedding-space API
+    // (dequantize_musiccoca_tokens) depends on them.
+    if (load_rvq_codebooks(q_path)) {
+      add_log("[MLXEngine] Extracted MusicCoCa RVQ codebooks from quantizer.");
+    } else {
+      std::string err = "[MLXEngine] Could not extract MusicCoCa RVQ "
+                        "codebooks from " + q_path +
+                        "; token dequantization disabled.";
+      std::cerr << err << std::endl;
+      add_log(err);
+    }
 
     // Mapper (optional): refines text embeddings toward audio space. Older
     // model bundles don't ship mapper.tflite, so a missing file is not fatal —
@@ -355,8 +470,7 @@ bool MLXEngine::Impl::init_assets(const char *resource_dir,
     add_log("[MLXEngine] Loading mapper from: " + mapper_path);
     mapper_model_ = TfLiteModelCreateFromFile(mapper_path.c_str());
     if (mapper_model_) {
-      mapper_options_ = TfLiteInterpreterOptionsCreate();
-      TfLiteInterpreterOptionsSetNumThreads(mapper_options_, 1);
+      mapper_options_ = make_tflite_options();
       mapper_interpreter_ =
           TfLiteInterpreterCreate(mapper_model_, mapper_options_);
       TfLiteInterpreterAllocateTensors(mapper_interpreter_);
@@ -371,8 +485,7 @@ bool MLXEngine::Impl::init_assets(const char *resource_dir,
     audio_preprocessor_model_ =
         TfLiteModelCreateFromFile(preprocessor_path.c_str());
     if (audio_preprocessor_model_) {
-      audio_preprocessor_options_ = TfLiteInterpreterOptionsCreate();
-      TfLiteInterpreterOptionsSetNumThreads(audio_preprocessor_options_, 1);
+      audio_preprocessor_options_ = make_tflite_options();
       audio_preprocessor_interpreter_ = TfLiteInterpreterCreate(
           audio_preprocessor_model_, audio_preprocessor_options_);
       TfLiteInterpreterAllocateTensors(audio_preprocessor_interpreter_);
@@ -410,8 +523,7 @@ bool MLXEngine::Impl::init_assets(const char *resource_dir,
     std::string encoder_path = dir + "/" + sub + "/music_encoder.tflite";
     music_encoder_model_ = TfLiteModelCreateFromFile(encoder_path.c_str());
     if (music_encoder_model_) {
-      music_encoder_options_ = TfLiteInterpreterOptionsCreate();
-      TfLiteInterpreterOptionsSetNumThreads(music_encoder_options_, 1);
+      music_encoder_options_ = make_tflite_options();
       music_encoder_interpreter_ =
           TfLiteInterpreterCreate(music_encoder_model_, music_encoder_options_);
       TfLiteInterpreterAllocateTensors(music_encoder_interpreter_);
@@ -461,6 +573,7 @@ bool MLXEngine::Impl::init_assets(const char *resource_dir,
 }
 
 bool MLXEngine::Impl::load_model(const char *mlxfn_path) {
+  OnEngineStream on_stream(*this);
   try {
     std::string path(mlxfn_path);
     model_path_ = path;
@@ -510,6 +623,11 @@ bool MLXEngine::Impl::load_model(const char *mlxfn_path) {
       std::cerr << "[MLXEngine] Failed to load any state arrays" << std::endl;
       return false;
     }
+
+    auto negs = state_meta.find("signature_num_negative_inputs");
+    num_negative_inputs_ = negs != state_meta.end() ? std::stoi(negs->second) : 2;
+    std::cout << "[MLXEngine] CFG negative inputs: " << num_negative_inputs_
+              << std::endl;
 
     mx::eval(transformer_initial_state_);
     // Snapshot the freshly-loaded arrays for `reset_to_factory()`. mx::array
@@ -595,17 +713,17 @@ bool MLXEngine::Impl::load_model(const char *mlxfn_path) {
     persistent_args_.push_back(
         mx::array(float_zeros.data(), {1}, mx::float32)); // cfg_drums
 
-    persistent_args_.push_back(mx::array(int_zeros.data(), {1, 1, cond_len},
-                                         mx::int32)); // neg_musiccoca
-    persistent_args_.push_back(
-        mx::array(int_zeros.data(), {1, 1, cond_len}, mx::int32)); // neg_notes
+    // neg_musiccoca, then neg_notes, as many as the export takes.
+    for (int i = 0; i < num_negative_inputs_; ++i) {
+      persistent_args_.push_back(
+          mx::array(int_zeros.data(), {1, 1, cond_len}, mx::int32));
+    }
 
-    // Insert empty forced_tokens at index 8.
-    // Shape should be [1, 0, kNumRVQLevels] to match the empty trace in
-    // Python.
-    std::vector<int32_t> empty_tokens(0);
-    persistent_args_.push_back(
-        mx::array(empty_tokens.data(), {1, 0, static_cast<int>(kNumRVQLevels)}, mx::int32));
+    // Insert forced_tokens just before the state.
+    // Shape is [1, kNumRVQLevels]; filling with the sentinel value -1 means
+    // "use the sampled output" for every codebook (normal streaming).
+    persistent_args_.push_back(mx::full(
+        {1, static_cast<int>(kNumRVQLevels)}, -1, mx::int32));
 
     persistent_args_.insert(persistent_args_.end(),
                             transformer_initial_state_.begin(),
@@ -634,6 +752,7 @@ bool MLXEngine::Impl::load_model(const char *mlxfn_path) {
 
 bool MLXEngine::Impl::load_prefill_model(const char *spectrostream_mlxfn_path,
                                          const char *prefill_mlxfn_path) {
+  OnEngineStream on_stream(*this);
   try {
     std::string load_msg = "[MLXEngine] Loading spectrostream encoder from: " + std::string(spectrostream_mlxfn_path);
     std::cout << load_msg << std::endl;
@@ -695,6 +814,7 @@ bool MLXEngine::Impl::prefill_state(
     int trim_back_frames, std::function<void(const std::string &)> log_callback,
     std::vector<float> *out_audio_L, std::vector<float> *out_audio_R,
     bool mask_musiccoca_during_prefill) {
+  OnEngineStream on_stream(*this);
   if (!spectrostream_encoder_fn_ || !compiled_fn_) {
     const std::string err =
         "[MLXEngine] Prefill models or transformer not loaded";
@@ -837,6 +957,7 @@ bool MLXEngine::Impl::prefill_state_from_tokens(
     std::function<void(const std::string &)> log_callback,
     std::vector<float> *out_audio_L, std::vector<float> *out_audio_R,
     bool mask_musiccoca_during_prefill) {
+  OnEngineStream on_stream(*this);
   if (!compiled_fn_) {
     const std::string err = "[MLXEngine] Transformer not loaded";
     std::cerr << err << std::endl;
@@ -873,6 +994,7 @@ bool MLXEngine::Impl::prefill_state_from_tokens(
 bool MLXEngine::Impl::ensure_silent_tokens(
     std::vector<int32_t> &out_tokens,
     std::function<void(const std::string &)> log_callback) {
+  OnEngineStream on_stream(*this);
   if (silent_tokens_cached_) {
     out_tokens = silent_tokens_cache_;
     return true;
@@ -934,6 +1056,7 @@ bool MLXEngine::Impl::prefill_silence(
     int duration_frames, bool reset_first,
     std::function<void(const std::string &)> log_callback,
     std::vector<float> *out_audio_L, std::vector<float> *out_audio_R) {
+  OnEngineStream on_stream(*this);
   if (!compiled_fn_) {
     const std::string err = "[MLXEngine] Transformer not loaded";
     std::cerr << err << std::endl;
@@ -1007,6 +1130,7 @@ bool MLXEngine::Impl::prefill_with_token_array(
     mx::array tokens, std::function<void(const std::string &)> log_callback,
     std::vector<float> *out_audio_L, std::vector<float> *out_audio_R,
     bool mask_musiccoca_during_prefill) {
+  OnEngineStream on_stream(*this);
   if (previous_frame_state_idx_ < 0) {
     const std::string err = "[MLXEngine] previous_frame state slot unknown; "
                             "load_model probably did not find it.";
@@ -1084,17 +1208,7 @@ bool MLXEngine::Impl::prefill_with_token_array(
         cfg_drums_.load(std::memory_order_relaxed);
   }
 
-  // State start index in persistent_args_. Layout matches
-  // generate_frame's persistent_args_ ordering:
-  //   [cond, temperature, top_k,
-  //    cfg_musiccoca, cfg_notes, cfg_drums,
-  //    neg_musiccoca, neg_notes,
-  //    forced_tokens,
-  //    *state]
-  const int kStateStart = 3    /*cond,temp,top_k*/
-                          + 3  /*cfg scales*/
-                          + 2  /*neg conds*/
-                          + 1; /* forced_tokens */
+  const int kStateStart = state_start();
 
   const std::string start_msg = "[MLXEngine] Starting prefill loop for " +
                                 std::to_string(frames_to_process) +
@@ -1170,12 +1284,13 @@ bool MLXEngine::Impl::prefill_with_token_array(
       persistent_args_[kStateStart + i] = transformer_state_[i];
     }
 
-    // Pass the current token as forced_tokens to use the new multi-signature
-    // function that skips the depth decoder during prefill.
-    // In the python trace, forced_tokens is placed at index 7 (before
-    // state_flat).
+    // Pass the current token as forced_tokens so the depth decoder emits the
+    // known token instead of sampling. In the python trace, forced_tokens is
+    // placed at index 7 (before state_flat) and has shape
+    // [batch, kNumRVQLevels] — reshape from the [1, 1, depth] slice.
     std::vector<mx::array> call_args = persistent_args_;
-    call_args[kStateStart - 1] = mx::astype(prev_token, mx::int32);
+    call_args[kStateStart - 1] = mx::reshape(
+        mx::astype(prev_token, mx::int32), {1, static_cast<int>(kNumRVQLevels)});
     auto outputs = compiled_fn_(call_args);
     mx::eval(outputs);
 
@@ -1239,6 +1354,7 @@ bool MLXEngine::Impl::prefill_with_token_array(
 }
 
 void MLXEngine::Impl::unload() {
+  OnEngineStream on_stream(*this);
   if (text_encoder_interpreter_)
     TfLiteInterpreterDelete(text_encoder_interpreter_);
   if (text_encoder_options_)
@@ -1260,6 +1376,7 @@ void MLXEngine::Impl::unload() {
   quantizer_interpreter_ = nullptr;
   quantizer_options_ = nullptr;
   quantizer_model_ = nullptr;
+  rvq_codebooks_.clear();
 
   if (mapper_interpreter_)
     TfLiteInterpreterDelete(mapper_interpreter_);
@@ -1271,6 +1388,30 @@ void MLXEngine::Impl::unload() {
   mapper_interpreter_ = nullptr;
   mapper_options_ = nullptr;
   mapper_model_ = nullptr;
+
+  if (audio_preprocessor_interpreter_)
+    TfLiteInterpreterDelete(audio_preprocessor_interpreter_);
+  if (audio_preprocessor_options_)
+    TfLiteInterpreterOptionsDelete(audio_preprocessor_options_);
+  if (audio_preprocessor_model_)
+    TfLiteModelDelete(audio_preprocessor_model_);
+
+  audio_preprocessor_interpreter_ = nullptr;
+  audio_preprocessor_options_ = nullptr;
+  audio_preprocessor_model_ = nullptr;
+
+  if (music_encoder_interpreter_)
+    TfLiteInterpreterDelete(music_encoder_interpreter_);
+  if (music_encoder_options_)
+    TfLiteInterpreterOptionsDelete(music_encoder_options_);
+  if (music_encoder_model_)
+    TfLiteModelDelete(music_encoder_model_);
+
+  music_encoder_interpreter_ = nullptr;
+  music_encoder_options_ = nullptr;
+  music_encoder_model_ = nullptr;
+
+  delete_xnnpack_delegates();
 
   if (tokenizer_)
     delete tokenizer_;
@@ -1284,6 +1425,7 @@ void MLXEngine::Impl::unload() {
 }
 
 void MLXEngine::Impl::reset_state() {
+  OnEngineStream on_stream(*this);
   if (!compiled_fn_ || transformer_initial_state_.empty()) {
     return;
   }
@@ -1339,6 +1481,7 @@ void MLXEngine::Impl::reset_state() {
 }
 
 void MLXEngine::Impl::reset_to_factory() {
+  OnEngineStream on_stream(*this);
   if (transformer_factory_state_.empty()) {
     std::cerr
         << "[MLXEngine] reset_to_factory called before load_model; ignoring."
@@ -1350,6 +1493,7 @@ void MLXEngine::Impl::reset_to_factory() {
 }
 
 bool MLXEngine::Impl::save_state(const char *path) {
+  OnEngineStream on_stream(*this);
   std::unordered_map<std::string, mx::array> state_map;
   for (size_t i = 0; i < transformer_state_.size(); ++i) {
     state_map.insert({"state_" + std::to_string(i), transformer_state_[i]});
@@ -1364,6 +1508,7 @@ bool MLXEngine::Impl::save_state(const char *path) {
 }
 
 bool MLXEngine::Impl::load_state(const char *path) {
+  OnEngineStream on_stream(*this);
   try {
     auto [state_arrays, state_meta] = mx::load_safetensors(path);
     std::vector<mx::array> new_state;
@@ -1492,6 +1637,7 @@ void MLXEngine::Impl::populate_condition_tokens(int32_t *cond_ptr) {
 
 bool MLXEngine::Impl::generate_frame(float *audio_L, float *audio_R,
                                      int32_t *tokens_out) {
+  OnEngineStream on_stream(*this);
   if (!transformer_fn_ || !compiled_fn_)
     return false;
 
@@ -1540,23 +1686,23 @@ bool MLXEngine::Impl::generate_frame(float *audio_L, float *audio_R,
   float *cfg_drums_ptr = persistent_args_[5].data<float>();
   cfg_drums_ptr[0] = cfg_drums_.load(std::memory_order_relaxed);
 
-  int32_t *neg_musiccoca_ptr = persistent_args_[6].data<int32_t>();
-  int32_t *neg_notes_ptr = persistent_args_[7].data<int32_t>();
-
-  std::memcpy(neg_musiccoca_ptr, cond_ptr, cond_len * sizeof(int32_t));
-  for (int i = 0; i < kMusicCoCaRVQLevels; ++i) {
-    neg_musiccoca_ptr[i] = kNumReservedTokens - 1;
+  if (num_negative_inputs_ >= 1) {
+    int32_t *neg_musiccoca_ptr = persistent_args_[6].data<int32_t>();
+    std::memcpy(neg_musiccoca_ptr, cond_ptr, cond_len * sizeof(int32_t));
+    for (int i = 0; i < kMusicCoCaRVQLevels; ++i) {
+      neg_musiccoca_ptr[i] = kNumReservedTokens - 1;
+    }
   }
 
-  std::memcpy(neg_notes_ptr, cond_ptr, cond_len * sizeof(int32_t));
-  for (int i = 0; i < num_pitches; ++i) {
-    neg_notes_ptr[kMusicCoCaRVQLevels + i] = kNumReservedTokens - 1;
+  if (num_negative_inputs_ >= 2) {
+    int32_t *neg_notes_ptr = persistent_args_[7].data<int32_t>();
+    std::memcpy(neg_notes_ptr, cond_ptr, cond_len * sizeof(int32_t));
+    for (int i = 0; i < num_pitches; ++i) {
+      neg_notes_ptr[kMusicCoCaRVQLevels + i] = kNumReservedTokens - 1;
+    }
   }
 
-  // Update state in persistent_args_
-  // cond(0), temp(1), top_k(2), cfg_mc(3), cfg_n(4), cfg_d(5),
-  // neg_mc(6), neg_n(7), forced(8), state(9+)
-  const int kStateStart = 9;
+  const int kStateStart = state_start();
   for (size_t i = 0; i < transformer_state_.size(); ++i) {
     persistent_args_[kStateStart + i] = transformer_state_[i];
   }
@@ -1657,6 +1803,11 @@ void MLXEngine::Impl::set_musiccoca_tokens_masked() {
   quantizer_status_.store(2, std::memory_order_relaxed);
 }
 
+std::vector<int> MLXEngine::Impl::get_musiccoca_tokens() const {
+  std::lock_guard<std::mutex> lock(musiccoca_mutex_);
+  return musiccoca_tokens_;
+}
+
 void MLXEngine::Impl::set_text_prompts(const std::vector<std::string> &texts,
                                        const std::vector<float> &weights) {
   if (texts.empty())
@@ -1693,6 +1844,8 @@ void MLXEngine::Impl::start_inference_thread_if_needed() {
           impl->text_encoder_status_ = 3;
         if (impl->quantizer_status_ == 1)
           impl->quantizer_status_ = 3;
+        if (impl->prompt_completion_cb_)
+          impl->prompt_completion_cb_(impl->text_encoder_status_.load());
       }
     } guard{is_musiccoca_fetching_, this};
 
@@ -1727,6 +1880,17 @@ void MLXEngine::Impl::start_inference_thread_if_needed() {
   }).detach();
 }
 
+namespace {
+void l2_normalize_musiccoca_embedding(float *embedding) {
+  float norm_sq = 0.0f;
+  for (int i = 0; i < kMusicCoCaEmbeddingDim; ++i)
+    norm_sq += embedding[i] * embedding[i];
+  float inv_norm = norm_sq > 0.0f ? 1.0f / std::sqrt(norm_sq) : 1.0f;
+  for (int i = 0; i < kMusicCoCaEmbeddingDim; ++i)
+    embedding[i] *= inv_norm;
+}
+} // namespace
+
 void MLXEngine::Impl::set_audio_embedding(int index, const float *embedding) {
   if (index < 0 || index >= (int)kMaxPrompts)
     return;
@@ -1735,6 +1899,7 @@ void MLXEngine::Impl::set_audio_embedding(int index, const float *embedding) {
   if (embedding) {
     memcpy(cached_embeddings_[index], embedding,
            kMusicCoCaEmbeddingDim * sizeof(float));
+    l2_normalize_musiccoca_embedding(cached_embeddings_[index]);
     embedding_valid_[index] = true;
     slot_is_audio_[index] = true;
     cached_texts_[index] = "audio";
@@ -1836,14 +2001,19 @@ bool MLXEngine::Impl::encode_single_prompt(const std::string &text,
   const float *embed_data = (const float *)TfLiteTensorData(output_embed);
   memcpy(out_embedding, embed_data, kMusicCoCaEmbeddingDim * sizeof(float));
 
-  // Refine via the mapper when available; on failure (or older bundles that
-  // ship no mapper.tflite) keep the unmapped embedding.
-  apply_mapper(out_embedding);
+  // The mapper was trained on the raw text-encoder output and returns a
+  // normalized embedding. If no mapper ran (none shipped, disabled, or
+  // failed), normalize the raw text embedding here instead.
+  const bool mapped = apply_mapper(out_embedding);
+  if (!mapped)
+    l2_normalize_musiccoca_embedding(out_embedding);
 
   return true;
 }
 
 bool MLXEngine::Impl::apply_mapper(float *embedding) {
+  if (!use_musiccoca_mapper_.load(std::memory_order_relaxed))
+    return false;
   if (!mapper_interpreter_)
     return false;
 
@@ -1889,14 +2059,9 @@ bool MLXEngine::Impl::apply_mapper(float *embedding) {
   }
   const float *out_data = (const float *)TfLiteTensorData(out);
 
-  // L2-normalize (matches `emb = emb / np.linalg.norm(emb)`). Accumulate in
-  // float32 to mirror the numpy float32 norm.
-  float norm_sq = 0.0f;
-  for (int i = 0; i < kMusicCoCaEmbeddingDim; ++i)
-    norm_sq += out_data[i] * out_data[i];
-  float inv_norm = norm_sq > 0.0f ? 1.0f / std::sqrt(norm_sq) : 1.0f;
-  for (int i = 0; i < kMusicCoCaEmbeddingDim; ++i)
-    embedding[i] = out_data[i] * inv_norm;
+  // L2-normalize (matches `emb = emb / np.linalg.norm(emb)`).
+  memcpy(embedding, out_data, kEmbBytes);
+  l2_normalize_musiccoca_embedding(embedding);
 
   return true;
 }
@@ -1907,6 +2072,7 @@ int MLXEngine::Impl::encode_audio_prompt(const std::vector<float> &samples,
     return -1;
   if (samples.empty())
     return -5;
+  std::lock_guard<std::mutex> tower_lock(audio_tower_mutex_);
 
   // 1. Run Preprocessor
   TfLiteTensor *prep_input =
@@ -1963,6 +2129,7 @@ int MLXEngine::Impl::encode_audio_prompt(const std::vector<float> &samples,
   }
 
   memcpy(out_embedding, TfLiteTensorData(enc_output), enc_output_size);
+  l2_normalize_musiccoca_embedding(out_embedding);
   return 0; // Success
 }
 
@@ -1970,11 +2137,15 @@ bool MLXEngine::Impl::quantize_embedding(const float *embedding,
                                          std::vector<int> &out_tokens) {
   if (!quantizer_interpreter_)
     return false;
+  std::lock_guard<std::mutex> q_lock(quantizer_mutex_);
 
   TfLiteTensor *q_input =
       TfLiteInterpreterGetInputTensor(quantizer_interpreter_, 0);
-  memcpy(TfLiteTensorData(q_input), embedding,
-         kMusicCoCaEmbeddingDim * sizeof(float));
+  // Blends and PCA offsets are not unit-norm even when each prompt is, so
+  // normalize the quantizer input itself.
+  float *q_data = (float *)TfLiteTensorData(q_input);
+  memcpy(q_data, embedding, kMusicCoCaEmbeddingDim * sizeof(float));
+  l2_normalize_musiccoca_embedding(q_data);
 
   if (TfLiteInterpreterInvoke(quantizer_interpreter_) != kTfLiteOk)
     return false;
@@ -1986,6 +2157,119 @@ bool MLXEngine::Impl::quantize_embedding(const float *embedding,
   out_tokens.resize(kMusicCoCaRVQLevels);
   for (int i = 0; i < kMusicCoCaRVQLevels; ++i) {
     out_tokens[i] = token_data[i];
+  }
+  return true;
+}
+
+// The quantizer is a greedy residual VQ. Each level k is exported as
+//
+//   scores = FULLY_CONNECTED(residual, W_k, b_k)  // W_k = -2 C_k, b_k = |C_k|^2
+//   token  = ARG_MIN(scores + |residual|^2)
+//   residual -= GATHER(C_k, token)
+//
+// so every level's codebook is recoverable as C_k = -W_k / 2. (The GATHER
+// tables hold C_k directly, but the last level has none: its residual is
+// never used.) The FULLY_CONNECTED ops appear in level order. The b_k check
+// guards against a re-exported quantizer with a different structure.
+bool MLXEngine::Impl::load_rvq_codebooks(const std::string &quantizer_path) {
+  rvq_codebooks_.clear();
+
+  std::ifstream file(quantizer_path, std::ios::binary | std::ios::ate);
+  if (!file)
+    return false;
+  std::vector<uint8_t> bytes(static_cast<size_t>(file.tellg()));
+  file.seekg(0);
+  if (!file.read(reinterpret_cast<char *>(bytes.data()), bytes.size()))
+    return false;
+
+  flatbuffers::Verifier verifier(bytes.data(), bytes.size());
+  if (!tflite::VerifyModelBuffer(verifier))
+    return false;
+  const tflite::Model *model = tflite::GetModel(bytes.data());
+  if (!model->subgraphs() || model->subgraphs()->size() < 1 ||
+      !model->operator_codes() || !model->buffers())
+    return false;
+  const tflite::SubGraph *graph = model->subgraphs()->Get(0);
+  if (!graph->operators() || !graph->tensors())
+    return false;
+
+  constexpr size_t kRows = kMusicCoCaCodebookSize;
+  constexpr size_t kDim = kMusicCoCaEmbeddingDim;
+
+  // Returns the constant float32 data of `tensor_index` if it has the given
+  // element count, else nullptr. May be unaligned: read with memcpy.
+  auto const_floats = [&](int tensor_index, size_t elements) -> const uint8_t * {
+    if (tensor_index < 0 || tensor_index >= (int)graph->tensors()->size())
+      return nullptr;
+    const tflite::Tensor *t = graph->tensors()->Get(tensor_index);
+    if (t->type() != tflite::TensorType_FLOAT32 ||
+        t->buffer() >= model->buffers()->size())
+      return nullptr;
+    const tflite::Buffer *b = model->buffers()->Get(t->buffer());
+    if (!b->data() || b->data()->size() != elements * sizeof(float))
+      return nullptr;
+    return b->data()->data();
+  };
+
+  std::vector<float> codebooks;
+  codebooks.reserve(kMusicCoCaRVQLevels * kRows * kDim);
+  std::vector<float> row(kDim);
+  std::vector<float> bias(kRows);
+  for (const tflite::Operator *op : *graph->operators()) {
+    if (op->opcode_index() >= model->operator_codes()->size())
+      return false;
+    const tflite::OperatorCode *code =
+        model->operator_codes()->Get(op->opcode_index());
+    // Newer schemas store builtin codes > 127 in builtin_code and clamp the
+    // deprecated int8 field; take whichever is larger.
+    int builtin = std::max<int>(code->deprecated_builtin_code(),
+                                code->builtin_code());
+    if (builtin != tflite::BuiltinOperator_FULLY_CONNECTED)
+      continue;
+    if (!op->inputs() || op->inputs()->size() < 3)
+      return false;
+    const uint8_t *w = const_floats(op->inputs()->Get(1), kRows * kDim);
+    const uint8_t *b = const_floats(op->inputs()->Get(2), kRows);
+    if (!w || !b)
+      return false;
+    if (codebooks.size() >= kMusicCoCaRVQLevels * kRows * kDim)
+      return false; // More levels than expected.
+    memcpy(bias.data(), b, kRows * sizeof(float));
+    for (size_t j = 0; j < kRows; ++j) {
+      memcpy(row.data(), w + j * kDim * sizeof(float), kDim * sizeof(float));
+      float norm_sq = 0.0f;
+      for (size_t i = 0; i < kDim; ++i) {
+        row[i] *= -0.5f;
+        norm_sq += row[i] * row[i];
+      }
+      if (std::abs(bias[j] - norm_sq) > 1e-4f * std::max(norm_sq, 1e-6f))
+        return false;
+      codebooks.insert(codebooks.end(), row.begin(), row.end());
+    }
+  }
+  if (codebooks.size() != kMusicCoCaRVQLevels * kRows * kDim)
+    return false;
+  rvq_codebooks_ = std::move(codebooks);
+  return true;
+}
+
+bool MLXEngine::Impl::dequantize_tokens(const int *tokens, std::size_t count,
+                                        float *out_embedding) const {
+  if (rvq_codebooks_.empty() || !out_embedding)
+    return false;
+  std::fill_n(out_embedding, kMusicCoCaEmbeddingDim, 0.0f);
+  count = std::min(count, kMusicCoCaRVQLevels);
+  for (std::size_t k = 0; k < count; ++k) {
+    int t = tokens[k];
+    if (t < 0)
+      continue; // Masked level.
+    if (t >= kMusicCoCaCodebookSize)
+      return false;
+    const float *codeword =
+        rvq_codebooks_.data() +
+        (k * kMusicCoCaCodebookSize + t) * kMusicCoCaEmbeddingDim;
+    for (int i = 0; i < kMusicCoCaEmbeddingDim; ++i)
+      out_embedding[i] += codeword[i];
   }
   return true;
 }
@@ -2154,11 +2438,14 @@ void MLXEngine::Impl::fetch_musiccoca_tokens(
         // Fall through to text encoding if not found
       }
 
-      // Check text_embedding_cache_ (global hashmap). encode_single_prompt
+      // Check mapped or unmapped global hash. encode_single_prompt
       // applies the mapper deterministically, so the cached embedding is a
       // pure function of the (lowercased) text — no mapper state in the key.
-      auto it = text_embedding_cache_.find(lower_text);
-      if (it != text_embedding_cache_.end()) {
+      bool use_mapper = use_musiccoca_mapper_.load(std::memory_order_relaxed);
+      auto& cache = use_mapper ? text_embedding_cache_mapped_ : text_embedding_cache_unmapped_;
+
+      auto it = cache.find(lower_text);
+      if (it != cache.end()) {
         memcpy(local_embeddings[i], it->second.data(),
                kMusicCoCaEmbeddingDim * sizeof(float));
         prompt_statuses_[i] = 2; // success
@@ -2177,7 +2464,7 @@ void MLXEngine::Impl::fetch_musiccoca_tokens(
         // Store in global cache
         std::vector<float> emb_vec(
             local_embeddings[i], local_embeddings[i] + kMusicCoCaEmbeddingDim);
-        text_embedding_cache_[lower_text] = emb_vec;
+        cache[lower_text] = emb_vec;
         prompt_statuses_[i] = 2; // success
       }
       local_texts[i] = texts[i];
@@ -2344,6 +2631,8 @@ bool MLXEngine::Impl::load_pca_file(const char *path) {
       std::vector<float> vec(kMusicCoCaEmbeddingDim);
       memcpy(vec.data(), arr_float.data<float>(),
              kMusicCoCaEmbeddingDim * sizeof(float));
+      // Blended with unit-norm prompt embeddings, so store at unit scale.
+      l2_normalize_musiccoca_embedding(vec.data());
       custom_centroids_[lower_name] = vec;
       std::cout << "[MagentaRT] Loaded custom named centroid: " << lower_name
                 << std::endl;
@@ -2540,8 +2829,17 @@ void MLXEngine::set_text_prompts(const std::vector<std::string> &t,
 void MLXEngine::set_musiccoca_tokens_masked() {
   impl_->set_musiccoca_tokens_masked();
 }
+void MLXEngine::set_use_musiccoca_mapper(bool on) {
+  impl_->use_musiccoca_mapper_.store(on, std::memory_order_relaxed);
+}
+bool MLXEngine::get_use_musiccoca_mapper() const {
+  return impl_->use_musiccoca_mapper_.load(std::memory_order_relaxed);
+}
 int MLXEngine::get_text_encoder_status() const {
   return impl_->text_encoder_status_.load(std::memory_order_relaxed);
+}
+std::vector<int> MLXEngine::get_musiccoca_tokens() const {
+  return impl_->get_musiccoca_tokens();
 }
 int MLXEngine::get_rvq_depth() const { return kNumRVQLevels; }
 
@@ -2564,6 +2862,9 @@ int MLXEngine::get_active_prompt_count() const {
 }
 std::string MLXEngine::get_cached_text(int i) {
   return impl_->get_cached_text(i);
+}
+void MLXEngine::set_prompt_completion_callback(std::function<void(int)> cb) {
+  impl_->prompt_completion_cb_ = std::move(cb);
 }
 
 // Prompts — PCA
@@ -2652,6 +2953,31 @@ void MLXEngine::set_audio_prompt_samples(int i, const std::string &f,
 }
 bool MLXEngine::get_audio_embedding(int i, float *o) const {
   return impl_->get_audio_embedding(i, o);
+}
+
+// MusicCoCa embedding space
+bool MLXEngine::encode_audio_embedding(const float *samples, std::size_t count,
+                                       float *out_embedding) {
+  if (!samples || count == 0 || !out_embedding)
+    return false;
+  std::vector<float> clip(samples, samples + count);
+  return impl_->encode_audio_prompt(clip, out_embedding) == 0;
+}
+bool MLXEngine::quantize_musiccoca_embedding(const float *embedding,
+                                             std::vector<int> &out_tokens) {
+  if (!embedding)
+    return false;
+  return impl_->quantize_embedding(embedding, out_tokens);
+}
+bool MLXEngine::dequantize_musiccoca_tokens(const int *tokens,
+                                            std::size_t count,
+                                            float *out_embedding) const {
+  if (!tokens && count > 0)
+    return false;
+  return impl_->dequantize_tokens(tokens, count, out_embedding);
+}
+bool MLXEngine::has_musiccoca_codebooks() const {
+  return !impl_->rvq_codebooks_.empty();
 }
 
 } // namespace core

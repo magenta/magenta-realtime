@@ -1,0 +1,42 @@
+.knob {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Holds the info icon against the dial's top right. */
+.dial {
+  position: relative;
+}
+
+/* Positioned so it paints above the dial, whose shadows overflow onto it. */
+.text {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.label {
+  color: var(--a2a-gray-600);
+}
+
+.value {
+  font-weight: 600;
+  color: #1f1f1f;
+}
+
+.info {
+  position: absolute;
+  top: -22%;
+  right: -24%;
+  display: flex;
+  font-size: 14px;
+  /* The arc design's track colour. */
+  color: #d6d0c8;
+  cursor: help;
+}

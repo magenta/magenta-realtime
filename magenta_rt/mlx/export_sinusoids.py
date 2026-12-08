@@ -100,7 +100,9 @@ def main(
     cfg_drums_val = mx.array([cfg_drums], dtype=mx.float32)
     neg_musiccoca_values = mx.zeros((1, 1, cond_len), dtype=mx.int32)
     neg_notes_values = mx.zeros((1, 1, cond_len), dtype=mx.int32)
-    empty_forced_tokens = mx.zeros((1, 0, rvq_truncation), dtype=mx.int32)
+    # "No forcing" is signaled by the sentinel value (-1 = use sampled output).
+    # Shape is always (1, num_codebooks), matching export.py.
+    empty_forced_tokens = mx.full((1, rvq_truncation), -1, dtype=mx.int32)
 
     state = get_initial_state()
 
@@ -173,19 +175,13 @@ def main(
 
     print('Exporting sinusoids transformer...')
 
-    # Trace two forced_tokens shapes so the exported function handles both
-    # streaming (time dim 0) and prefill (time dim >= 1), exactly like export.py.
+    # Forced tokens shape is always (1, num_codebooks) — only one trace needed,
+    # exactly like export.py.
     with mx.exporter(mlxfn_path, streaming_step, shapeless=False) as exporter:
         exporter(
             cond_values, t_val, k_val, cfg_musiccoca_val, cfg_notes_val,
             cfg_drums_val, neg_musiccoca_values, neg_notes_values,
             empty_forced_tokens, *state,
-        )
-        forced_tokens = mx.zeros((1, 1, rvq_truncation), dtype=mx.int32)
-        exporter(
-            cond_values, t_val, k_val, cfg_musiccoca_val, cfg_notes_val,
-            cfg_drums_val, neg_musiccoca_values, neg_notes_values,
-            forced_tokens, *state,
         )
 
     print(f'Exported transformer to {mlxfn_path}')

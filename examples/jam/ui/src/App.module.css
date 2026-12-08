@@ -1,0 +1,119 @@
+.app {
+  height: 100vh;
+  width: 100vw;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+  color: #FFF;
+  font-family: 'Google Sans Text', system-ui, sans-serif;
+  background-color: #000;
+}
+
+.fadeOverlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background-color: #000;
+  z-index: 99999;
+  pointer-events: auto;
+  transition: opacity 0.2s ease-in-out;
+}
+
+.fadeOverlayHidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.upperSection {
+  flex: 1 1 auto;
+  transition: background-color 0.3s ease;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 24px;
+  box-sizing: border-box;
+  min-height: 0;
+}
+
+.columns {
+  display: flex;
+  gap: 16px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.pianoContainer {
+  height: 240px;
+  background-color: #000;
+  padding-top: 10px;
+  box-sizing: border-box;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.octaveRocker {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background-color: #000;
+}
+
+.octaveButton {
+  width: 32px !important;
+  height: 32px !important;
+  color: #FFF !important;
+}
+
+.octaveButton:hover {
+  background-color: #36373A !important;
+}
+
+.octaveIcon {
+  font-size: 18px !important;
+}
+
+.octaveLabel {
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 36px;
+  text-align: center;
+  color: #FFF;
+  font-family: 'Google Sans', system-ui, sans-serif;
+  letter-spacing: 0.5px;
+}
+
+.bottomBar {
+  flex-shrink: 0;
+  height: 76px;
+  background: #000;
+  color: #FFF;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  box-sizing: border-box;
+}
+
+.leftCluster {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.rightCluster {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}

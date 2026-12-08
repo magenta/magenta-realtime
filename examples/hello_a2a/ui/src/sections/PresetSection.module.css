@@ -1,0 +1,203 @@
+.section {
+  --row-height: 33px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tabs {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 12px 12px 6px;
+}
+
+/* Out of the tab row's flow, so opening it never reflows the tabs. */
+.search {
+  position: absolute;
+  top: 9px;
+  right: 8px;
+  z-index: 1;
+}
+
+.listFade {
+  flex: 1;
+}
+
+/* Dark so WebKit draws a light scrollbar, visible on the card's background. */
+.list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 6px 0;
+  overflow-y: auto;
+  color-scheme: dark;
+}
+
+.empty {
+  margin: auto;
+  padding: 0 16px;
+  color: var(--a2a-gray-400);
+}
+
+.row {
+  --gap: 4px;
+  --edge: 8px;
+  --square: 28px;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: var(--row-height);
+}
+
+.active {
+  background: color-mix(in srgb, var(--a2a-yellow) 18%, transparent);
+  color: var(--a2a-yellow);
+}
+
+.select {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 0 0 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+/* The row's hover highlight, spanning the whole row but triggered only by
+   this button, so hovering the row's other buttons doesn't light it. */
+.select::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
+.row:not(.active) .select:hover::before {
+  background: color-mix(in srgb, var(--a2a-yellow) 8%, transparent);
+}
+
+.number {
+  flex-shrink: 0;
+  color: var(--a2a-gray-400);
+  font-family: var(--a2a-mono-font);
+  font-size: 12px;
+}
+
+.active .number {
+  color: inherit;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--a2a-lcd-font);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roles {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+  margin-right: 4px;
+  color: var(--a2a-gray-400);
+}
+
+.active .roles {
+  color: inherit;
+}
+
+.roleIcon {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
+.roleOff {
+  opacity: 0.15;
+}
+
+/* As tall as the row, and padded out to its neighbours and the row's edge,
+   so every part of the row belongs to a button. The visible square is
+   inside. */
+.squareHit {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 100%;
+  padding: 0 0 0 var(--gap);
+  border: 0;
+  background: none;
+}
+
+.squareHit:last-child {
+  padding-right: var(--edge);
+}
+
+.square {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--square);
+  height: var(--square);
+  border-radius: 6px;
+  background: var(--a2a-gray-850);
+  color: var(--a2a-gray-400);
+}
+
+.squareHit:hover:not(:disabled) .square {
+  background: var(--a2a-gray-800);
+}
+
+.squareHit:disabled .square {
+  opacity: 0.4;
+}
+
+.previewing,
+.squareHit:hover .previewing {
+  background: var(--a2a-gray-900);
+  color: var(--a2a-yellow);
+}
+
+.sortable {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.sorting {
+  user-select: none;
+
+  .sortable {
+    transition: transform 150ms ease;
+  }
+
+  .dragging {
+    z-index: 1;
+    background: var(--a2a-gray-950);
+    cursor: grabbing;
+    transition: none;
+  }
+
+  .dragging .select::before {
+    background: color-mix(in srgb, var(--a2a-yellow) 8%, transparent);
+  }
+}

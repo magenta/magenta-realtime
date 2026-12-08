@@ -22,6 +22,13 @@ pytest -s tests/test_prefill_correctness.py
 
 python scripts/generate_test_reference.py
 pytest -s tests/test_bitlevel_parity.py
+
+mrt jax generate --model=mrt3_base --use-a2a
+mrt mlx generate --model=mrt3_base --use-a2a
+mrt mlx generate --model=mrt3_base --use-a2a --no-mlxfn --bits=8
+
+python scripts/generate_test_reference_a2a.py
+pytest -s tests/test_bitlevel_parity_a2a.py
 ```
 and observed the following output:
 ```
@@ -34,6 +41,8 @@ I ran
 ```bash
 python scripts/bench_track.py
 python scripts/bench_show.py --samples
+python scripts/bench_track_a2a.py
+python scripts/bench_show.py --samples --a2a
 ```
 and observed the following output:
 ```

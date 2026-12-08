@@ -1,0 +1,69 @@
+/* Recessed into the sand background: read-only, unlike the dark panels. */
+.readout {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-height: 64px;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--a2a-sand-400);
+  border-radius: 13px;
+  background: linear-gradient(in oklab, rgb(237 232 226) 0%, rgb(229 223 216) 100%);
+  box-shadow:
+    inset 0 2px 4px rgb(110 90 70 / 0.18),
+    0 1px 0 rgb(255 255 255 / 0.8);
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.status {
+  color: var(--a2a-gray-600);
+}
+
+/* A fixed line height, so swapping to the smaller no-prompt message doesn't
+   change the block's height and nudge the status line. */
+.name {
+  overflow: hidden;
+  color: var(--a2a-gray-900);
+  font-size: 16px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: flash 1s ease-out;
+}
+
+@keyframes flash {
+  from {
+    color: var(--a2a-orange);
+  }
+}
+
+.auto {
+  color: var(--a2a-gray-600);
+  font-size: 13px;
+  opacity: 0.6;
+  animation: none;
+}
+
+.spinner {
+  flex-shrink: 0;
+  color: var(--a2a-gray-600);
+}
+
+/* Gives the error tooltip a plain element to anchor to. */
+.anchor {
+  display: inline-flex;
+}
+
+.actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+}

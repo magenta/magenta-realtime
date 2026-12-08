@@ -8,7 +8,7 @@
 //
 // Typical use:
 //     ~mrt = MRT2.new(s);
-//     ~mrt.assets("/path/to/magenta-rt-v2/resources");
+//     ~mrt.assets("/path/to/magenta-rt-v3/resources");
 //     ~mrt.model("/path/to/checkpoint.mlxfn");
 //     ~mrt.prompt(0, "piano", 1.0);
 //     ...

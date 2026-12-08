@@ -30,29 +30,41 @@
 namespace magentart {
 namespace paths {
 
-/// Returns ~/Documents/Magenta/magenta-rt-v2/banks.
+/// Returns ~/Documents/Magenta/magenta-rt-v3/banks.
 std::string get_banks_dir();
 
-/// Returns the magenta home directory (default: ~/Documents/Magenta/magenta-rt-v2).
+/// Returns the magenta home directory (default: ~/Documents/Magenta/magenta-rt-v3).
 /// Honors the MAGENTA_HOME environment variable if set.
 std::string get_magenta_home();
 
-/// Returns ~/Documents/Magenta/magenta-rt-v2/resources.
+/// Returns ~/Documents/Magenta/magenta-rt-v3/resources.
 std::string get_resources_dir();
 
-/// Returns ~/Documents/Magenta/magenta-rt-v2/resources/musiccoca.
+/// Returns ~/Documents/Magenta/magenta-rt-v3/resources/musiccoca.
 std::string get_musiccoca_dir();
 
-/// Returns ~/Documents/Magenta/magenta-rt-v2/resources/spectrostream.
+/// Returns ~/Documents/Magenta/magenta-rt-v3/resources/spectrostream.
 std::string get_spectrostream_dir();
 
-/// Returns ~/Documents/Magenta/magenta-rt-v2/models.
+/// Returns ~/Documents/Magenta/magenta-rt-v3/models.
 std::string get_models_dir();
+
+/// Suffix on the model-path prefs key. Bumped with the MLX version these
+/// examples link against, since .mlxfn exports only load in the MLX version
+/// that wrote them.
+#define MAGENTART_MLX_EXPORT_SUFFIX "_mlx321"
+constexpr const char* MLX_EXPORT_SUFFIX = MAGENTART_MLX_EXPORT_SUFFIX;
 
 /// Default model directory name.
 constexpr const char* DEFAULT_MODEL_NAME = "mrt2_base";
 
-/// Returns ~/Documents/Magenta/magenta-rt-v2/models/mrt2_base.
+/// SpectroStream encoder file name, without the .mlxfn extension.
+constexpr const char* SPECTROSTREAM_ENCODER_NAME = "spectrostream_encoder";
+
+/// Returns ~/Documents/Magenta/magenta-rt-v3/resources/spectrostream/<SPECTROSTREAM_ENCODER_NAME>.mlxfn.
+std::string get_spectrostream_encoder_path();
+
+/// Returns ~/Documents/Magenta/magenta-rt-v3/models/<DEFAULT_MODEL_NAME>.
 std::string get_default_model_dir();
 
 /// Information about a discovered model.
@@ -62,7 +74,7 @@ struct ModelInfo {
     std::string mlxfn_path; // Full path to the .mlxfn file inside.
 };
 
-/// Lists all valid model directories under ~/Documents/Magenta/magenta-rt-v2/models/.
+/// Lists all valid model directories under ~/Documents/Magenta/magenta-rt-v3/models/.
 /// A directory is considered a valid model if it contains at least one .mlxfn
 /// file.
 std::vector<ModelInfo> list_available_models();

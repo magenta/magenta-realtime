@@ -1,0 +1,36 @@
+/* Read by the theme's tooltip and arrow styles. */
+.popper {
+  --tooltip-bg: var(--a2a-red);
+  --tooltip-max-width: 360px;
+  --tooltip-pad-y: 7px;
+  --tooltip-pad-x: 10px;
+}
+
+/* The shared theme makes tooltips click-through; this one has a button. */
+.error {
+  display: flex;
+  align-items: flex-start;
+  pointer-events: auto;
+}
+
+/* Reaches out over the tooltip's padding, so everything right of the message
+   is the hit area. */
+.close {
+  display: flex;
+  flex-shrink: 0;
+  align-self: stretch;
+  align-items: center;
+  margin: calc(-1 * var(--tooltip-pad-y)) calc(-1 * var(--tooltip-pad-x))
+    calc(-1 * var(--tooltip-pad-y)) 0;
+  padding: 0 var(--tooltip-pad-x) 0 8px;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 14px;
+  opacity: 0.7;
+  cursor: pointer;
+
+  &:hover {
+    opacity: 1;
+  }
+}

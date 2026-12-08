@@ -34,282 +34,6 @@
 
 using magentart::core::RealtimeRunner;
 
-// ─── Settings Window Controller ─────────────────────────────────────────────
-
-@interface MagentaRTSettingsController : NSWindowController <NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate>
-@property (nonatomic, assign) MIDIClientRef midiClient;
-@property (nonatomic, assign) MIDIPortRef midiInputPort;
-@property (nonatomic, assign) RealtimeRunner* engine;
-@property (nonatomic, strong) AVAudioEngine* audioEngine;
-// Currently connected MIDI source endpoints
-@property (nonatomic, strong) NSMutableSet<NSNumber*>* connectedSources;
-- (void)refreshMIDISources;
-- (void)refreshAudioInfo;
-@end
-
-@implementation MagentaRTSettingsController {
-    NSTextField* _audioDeviceLabel;
-    NSTextField* _audioSampleRateLabel;
-    NSTextField* _audioBufferSizeLabel;
-    NSTextField* _midiVirtualLabel;
-    NSTableView* _midiTableView;
-    NSMutableArray<NSDictionary*>* _midiSources;
-}
-
-- (instancetype)init {
-    NSRect frame = NSMakeRect(0, 0, 460, 400);
-    NSWindow* window = [[NSWindow alloc] initWithContentRect:frame
-                                                   styleMask:NSWindowStyleMaskTitled |
-                                                             NSWindowStyleMaskClosable
-                                                     backing:NSBackingStoreBuffered
-                                                       defer:NO];
-    window.title = @"Settings";
-    window.releasedWhenClosed = NO;
-
-    self = [super initWithWindow:window];
-    if (!self) return nil;
-
-    _connectedSources = [NSMutableSet set];
-    _midiSources = [NSMutableArray array];
-    window.delegate = self;
-
-    NSView* content = window.contentView;
-
-    // ── Audio section ──
-    NSTextField* audioHeader = [NSTextField labelWithString:@"Audio Output"];
-    audioHeader.font = [NSFont boldSystemFontOfSize:13];
-    audioHeader.frame = NSMakeRect(20, 350, 200, 20);
-    [content addSubview:audioHeader];
-
-    NSTextField* deviceTitle = [NSTextField labelWithString:@"Device:"];
-    deviceTitle.frame = NSMakeRect(20, 322, 60, 18);
-    deviceTitle.font = [NSFont systemFontOfSize:12];
-    [content addSubview:deviceTitle];
-
-    _audioDeviceLabel = [NSTextField labelWithString:@"—"];
-    _audioDeviceLabel.frame = NSMakeRect(85, 322, 350, 18);
-    _audioDeviceLabel.font = [NSFont systemFontOfSize:12];
-    [content addSubview:_audioDeviceLabel];
-
-    NSTextField* srTitle = [NSTextField labelWithString:@"Sample Rate:"];
-    srTitle.frame = NSMakeRect(20, 300, 80, 18);
-    srTitle.font = [NSFont systemFontOfSize:12];
-    [content addSubview:srTitle];
-
-    _audioSampleRateLabel = [NSTextField labelWithString:@"—"];
-    _audioSampleRateLabel.frame = NSMakeRect(105, 300, 200, 18);
-    _audioSampleRateLabel.font = [NSFont systemFontOfSize:12];
-    [content addSubview:_audioSampleRateLabel];
-
-    NSTextField* bufTitle = [NSTextField labelWithString:@"Buffer Size:"];
-    bufTitle.frame = NSMakeRect(20, 278, 80, 18);
-    bufTitle.font = [NSFont systemFontOfSize:12];
-    [content addSubview:bufTitle];
-
-    _audioBufferSizeLabel = [NSTextField labelWithString:@"—"];
-    _audioBufferSizeLabel.frame = NSMakeRect(105, 278, 200, 18);
-    _audioBufferSizeLabel.font = [NSFont systemFontOfSize:12];
-    [content addSubview:_audioBufferSizeLabel];
-
-    // Separator
-    NSBox* sep1 = [[NSBox alloc] initWithFrame:NSMakeRect(20, 265, 420, 1)];
-    sep1.boxType = NSBoxSeparator;
-    [content addSubview:sep1];
-
-    // ── MIDI section ──
-    NSTextField* midiHeader = [NSTextField labelWithString:@"MIDI Input"];
-    midiHeader.font = [NSFont boldSystemFontOfSize:13];
-    midiHeader.frame = NSMakeRect(20, 238, 200, 20);
-    [content addSubview:midiHeader];
-
-    _midiVirtualLabel = [NSTextField labelWithString:@"Virtual port: MRT2 Input"];
-    _midiVirtualLabel.frame = NSMakeRect(20, 216, 400, 18);
-    _midiVirtualLabel.font = [NSFont systemFontOfSize:11];
-    _midiVirtualLabel.textColor = [NSColor secondaryLabelColor];
-    [content addSubview:_midiVirtualLabel];
-
-    NSTextField* sourcesLabel = [NSTextField labelWithString:@"Connect to MIDI sources (click to toggle):"];
-    sourcesLabel.frame = NSMakeRect(20, 192, 400, 18);
-    sourcesLabel.font = [NSFont systemFontOfSize:12];
-    [content addSubview:sourcesLabel];
-
-    // Table view for MIDI sources
-    NSScrollView* scrollView = [[NSScrollView alloc] initWithFrame:NSMakeRect(20, 20, 420, 168)];
-    scrollView.hasVerticalScroller = YES;
-    scrollView.autohidesScrollers = YES;
-    scrollView.borderType = NSBezelBorder;
-
-    _midiTableView = [[NSTableView alloc] initWithFrame:scrollView.bounds];
-
-    NSTableColumn* checkCol = [[NSTableColumn alloc] initWithIdentifier:@"connected"];
-    checkCol.title = @"";
-    checkCol.width = 30;
-    checkCol.minWidth = 30;
-    checkCol.maxWidth = 30;
-    [_midiTableView addTableColumn:checkCol];
-
-    NSTableColumn* nameCol = [[NSTableColumn alloc] initWithIdentifier:@"name"];
-    nameCol.title = @"Source";
-    nameCol.width = 360;
-    [_midiTableView addTableColumn:nameCol];
-
-    _midiTableView.dataSource = self;
-    _midiTableView.delegate = self;
-    _midiTableView.headerView = nil;
-    _midiTableView.rowHeight = 22;
-    _midiTableView.target = self;
-    _midiTableView.action = @selector(midiTableClicked:);
-
-    scrollView.documentView = _midiTableView;
-    [content addSubview:scrollView];
-
-    return self;
-}
-
-- (void)showWindow:(id)sender {
-    [self refreshAudioInfo];
-    [self refreshMIDISources];
-    [super showWindow:sender];
-    [self.window center];
-}
-
-- (void)refreshAudioInfo {
-    if (!_audioEngine) return;
-
-    // Get the output node's actual format
-    AVAudioFormat* outputFormat = [_audioEngine.outputNode outputFormatForBus:0];
-    double sampleRate = outputFormat.sampleRate;
-
-    // Get the source node format
-    AVAudioFormat* sourceFormat = [_audioEngine.mainMixerNode outputFormatForBus:0];
-
-    // Get output device name via CoreAudio
-    AudioDeviceID deviceID = 0;
-    UInt32 propSize = sizeof(deviceID);
-    AudioObjectPropertyAddress addr = {
-        kAudioHardwarePropertyDefaultOutputDevice,
-        kAudioObjectPropertyScopeGlobal,
-        kAudioObjectPropertyElementMain
-    };
-    AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &propSize, &deviceID);
-
-    NSString* deviceName = @"Unknown";
-    if (deviceID != 0) {
-        CFStringRef cfName = NULL;
-        propSize = sizeof(cfName);
-        AudioObjectPropertyAddress nameAddr = {
-            kAudioDevicePropertyDeviceNameCFString,
-            kAudioObjectPropertyScopeOutput,
-            kAudioObjectPropertyElementMain
-        };
-        if (AudioObjectGetPropertyData(deviceID, &nameAddr, 0, NULL, &propSize, &cfName) == noErr && cfName) {
-            deviceName = (__bridge_transfer NSString*)cfName;
-        }
-    }
-
-    // Get buffer size
-    UInt32 bufferFrames = 0;
-    propSize = sizeof(bufferFrames);
-    AudioObjectPropertyAddress bufAddr = {
-        kAudioDevicePropertyBufferFrameSize,
-        kAudioObjectPropertyScopeOutput,
-        kAudioObjectPropertyElementMain
-    };
-    if (deviceID != 0) {
-        AudioObjectGetPropertyData(deviceID, &bufAddr, 0, NULL, &propSize, &bufferFrames);
-    }
-
-    _audioDeviceLabel.stringValue = deviceName;
-    _audioSampleRateLabel.stringValue = [NSString stringWithFormat:@"%.0f Hz (engine: 48000 Hz)", sampleRate];
-    _audioBufferSizeLabel.stringValue = [NSString stringWithFormat:@"%u frames", (unsigned)bufferFrames];
-}
-
-- (void)refreshMIDISources {
-    [_midiSources removeAllObjects];
-
-    ItemCount sourceCount = MIDIGetNumberOfSources();
-    for (ItemCount i = 0; i < sourceCount; ++i) {
-        MIDIEndpointRef src = MIDIGetSource(i);
-        CFStringRef cfName = NULL;
-        MIDIObjectGetStringProperty(src, kMIDIPropertyDisplayName, &cfName);
-
-        NSString* name = cfName ? (__bridge_transfer NSString*)cfName : @"Unknown MIDI Source";
-        BOOL connected = [_connectedSources containsObject:@((uint32_t)src)];
-
-        [_midiSources addObject:@{
-            @"name": name,
-            @"endpoint": @((uint32_t)src),
-            @"connected": @(connected)
-        }];
-    }
-
-    [_midiTableView reloadData];
-}
-
-// ── NSTableViewDataSource ──
-
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
-    return (NSInteger)_midiSources.count;
-}
-
-- (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)tableColumn row:(NSInteger)row {
-    if (row >= (NSInteger)_midiSources.count) return nil;
-    NSDictionary* source = _midiSources[(NSUInteger)row];
-
-    if ([tableColumn.identifier isEqualToString:@"connected"]) {
-        NSTextField* cell = [tableView makeViewWithIdentifier:@"checkCell" owner:self];
-        if (!cell) {
-            cell = [NSTextField labelWithString:@""];
-            cell.identifier = @"checkCell";
-            cell.alignment = NSTextAlignmentCenter;
-        }
-        cell.stringValue = [source[@"connected"] boolValue] ? @"\u2713" : @"";
-        cell.font = [NSFont systemFontOfSize:14];
-        return cell;
-    } else {
-        NSTextField* cell = [tableView makeViewWithIdentifier:@"nameCell" owner:self];
-        if (!cell) {
-            cell = [NSTextField labelWithString:@""];
-            cell.identifier = @"nameCell";
-            cell.bordered = NO;
-            cell.editable = NO;
-            cell.drawsBackground = NO;
-        }
-        cell.stringValue = source[@"name"];
-        cell.font = [NSFont systemFontOfSize:12];
-        return cell;
-    }
-}
-
-- (void)midiTableClicked:(id)sender {
-    NSInteger row = _midiTableView.clickedRow;
-    if (row < 0 || row >= (NSInteger)_midiSources.count) return;
-
-    NSDictionary* source = _midiSources[(NSUInteger)row];
-    MIDIEndpointRef endpoint = (MIDIEndpointRef)[source[@"endpoint"] unsignedIntValue];
-    BOOL wasConnected = [source[@"connected"] boolValue];
-
-    if (wasConnected) {
-        // Disconnect
-        OSStatus status = MIDIPortDisconnectSource(_midiInputPort, endpoint);
-        if (status == noErr) {
-            [_connectedSources removeObject:@((uint32_t)endpoint)];
-            NSLog(@"MagentaRT: Disconnected MIDI source: %@", source[@"name"]);
-        }
-    } else {
-        // Connect
-        OSStatus status = MIDIPortConnectSource(_midiInputPort, endpoint, NULL);
-        if (status == noErr) {
-            [_connectedSources addObject:@((uint32_t)endpoint)];
-            NSLog(@"MagentaRT: Connected MIDI source: %@", source[@"name"]);
-        }
-    }
-
-    [self refreshMIDISources];
-}
-
-@end
-
 // ─── AppDelegate ─────────────────────────────────────────────────────────────
 
 @interface AppDelegate : NSObject <NSApplicationDelegate>
@@ -325,7 +49,6 @@ using magentart::core::RealtimeRunner;
     MIDIEndpointRef _midiVirtualDest;
     NSWindow* _window;
     MagentaRTAppController* _controller;
-    MagentaRTSettingsController* _settingsController;
     BOOL _isPlaying;
     NSMenuItem* _playStopMenuItem;
 }
@@ -341,6 +64,7 @@ using magentart::core::RealtimeRunner;
 
     // Create the view controller and give it the engine
     _controller = [[MagentaRTAppController alloc] init];
+    _controller.persistPromptsToUserDefaults = YES;
     _controller.engine = &_engine;
     _controller.sharedState = &_sharedState;
 
@@ -348,6 +72,19 @@ using magentart::core::RealtimeRunner;
     [_controller restoreSavedParams];
     NSArray* savedPrompts = [[NSUserDefaults standardUserDefaults] arrayForKey:@"MagentaRT_Prompts"];
     [_controller restorePrompts:savedPrompts];
+
+    // Set up audio output
+    [self setupAudioEngine];
+
+    // Set up MIDI input
+    [self setupMIDI];
+
+    // Build the menu bar
+    [self setupMenuBar];
+
+    // Give the view controller access to MIDI port for in-app source selection
+    _controller.midiInputPort = _midiInputPort;
+    _controller.connectedSources = [NSMutableSet set];
 
     // Create the main window
     NSRect frame = NSMakeRect(0, 0, 1075, 470);
@@ -363,26 +100,6 @@ using magentart::core::RealtimeRunner;
     _window.contentViewController = _controller;
     [_window center];
     [_window makeKeyAndOrderFront:nil];
-
-    // Set up audio output
-    [self setupAudioEngine];
-
-    // Set up MIDI input
-    [self setupMIDI];
-
-    // Build the menu bar
-    [self setupMenuBar];
-
-    // Create settings controller (shares references)
-    _settingsController = [[MagentaRTSettingsController alloc] init];
-    _settingsController.midiClient = _midiClient;
-    _settingsController.midiInputPort = _midiInputPort;
-    _settingsController.engine = &_engine;
-    _settingsController.audioEngine = _audioEngine;
-
-    // Give the view controller access to MIDI port for in-app source selection
-    _controller.midiInputPort = _midiInputPort;
-    _controller.connectedSources = [NSMutableSet set];
 
     // Restore saved MIDI endpoint
     NSInteger savedEndpoint = [[NSUserDefaults standardUserDefaults] integerForKey:@"MagentaRT_SelectedMidiEndpoint"];
@@ -446,14 +163,14 @@ using magentart::core::RealtimeRunner;
     RealtimeRunner* engine = &_engine;
 
     // Create MIDI client
+    __weak MagentaRTAppController* weakController = _controller;
     OSStatus status = MIDIClientCreateWithBlock(
         CFSTR("MRT2"),
         &_midiClient,
         ^(const MIDINotification* notification) {
             if (notification->messageID == kMIDIMsgSetupChanged) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self->_settingsController refreshMIDISources];
-                    [self->_controller handleMIDIStructureChanged];
+                    [weakController handleMIDIStructureChanged];
                 });
             }
         }
@@ -619,8 +336,9 @@ using magentart::core::RealtimeRunner;
 }
 
 - (void)menuShowSettings:(id)sender {
-    [_settingsController showWindow:nil];
-    [_settingsController.window makeKeyAndOrderFront:nil];
+    if (_controller) {
+        [_controller showReactSettings];
+    }
 }
 
 - (void)menuLoadModel:(id)sender {
@@ -634,13 +352,8 @@ using magentart::core::RealtimeRunner;
 // ─── Auto-load model from preferences ───────────────────────────────────────
 
 - (void)autoLoadModel {
-    NSString* modelPath = [[NSUserDefaults standardUserDefaults] stringForKey:@"MagentaRT_ModelPath"];
+    NSString* modelPath = [_controller startupModelPath];
     if (!modelPath) return;
-
-    if (![[NSFileManager defaultManager] fileExistsAtPath:modelPath]) {
-        NSLog(@"MagentaRT Standalone: Saved model path no longer exists: %@", modelPath);
-        return;
-    }
 
     NSLog(@"MagentaRT Standalone: Auto-loading model from %@", modelPath);
 
@@ -663,18 +376,19 @@ using magentart::core::RealtimeRunner;
             }
 
             // Load SpectroStream encoder: model dir → external spectrostream → bundle
-            NSString* spectrostreamPath = [parentDir stringByAppendingPathComponent:@"spectrostream_encoder.mlxfn"];
+            NSString* encoderName = @(magentart::paths::SPECTROSTREAM_ENCODER_NAME);
+            NSString* spectrostreamPath = [parentDir stringByAppendingPathComponent:[encoderName stringByAppendingPathExtension:@"mlxfn"]];
             if ([[NSFileManager defaultManager] fileExistsAtPath:spectrostreamPath]) {
                 NSLog(@"MagentaRT Standalone: Auto-loading spectrostream encoder from model dir: %@", spectrostreamPath.lastPathComponent);
                 self->_engine.load_prefill_model(spectrostreamPath.UTF8String, nullptr);
             } else {
-                std::string extPath = magentart::paths::get_spectrostream_dir() + "/spectrostream_encoder.mlxfn";
+                std::string extPath = magentart::paths::get_spectrostream_encoder_path();
                 NSString* extNSPath = [NSString stringWithUTF8String:extPath.c_str()];
                 if ([[NSFileManager defaultManager] fileExistsAtPath:extNSPath]) {
                     NSLog(@"MagentaRT Standalone: Auto-loading spectrostream encoder from external path: %@", extNSPath);
                     self->_engine.load_prefill_model(extNSPath.UTF8String, nullptr);
                 } else {
-                    NSString* fallbackPath = [[NSBundle mainBundle] pathForResource:@"spectrostream_encoder" ofType:@"mlxfn"];
+                    NSString* fallbackPath = [[NSBundle mainBundle] pathForResource:encoderName ofType:@"mlxfn"];
                     if (fallbackPath) {
                         NSLog(@"MagentaRT Standalone: Auto-loading spectrostream encoder from bundle: %@", fallbackPath.lastPathComponent);
                         self->_engine.load_prefill_model(fallbackPath.UTF8String, nullptr);

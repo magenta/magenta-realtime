@@ -1,0 +1,70 @@
+/* Customizable from any parent:
+     --toggle-font-size  scales the whole toggle (default 12px); sizes below
+                         are em relative to it
+     --toggle-on-color   track and thumb when checked (default mint)
+     --toggle-off-color  track and thumb when unchecked (default white) */
+.container {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  width: fit-content;
+  font-size: var(--toggle-font-size, 12px);
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.833em;
+  cursor: pointer;
+  width: fit-content;
+
+  &.labelFirst {
+    flex-direction: row-reverse;
+  }
+}
+
+.track {
+  width: 2.167em;
+  height: 1em;
+  border-radius: 0.5em;
+  outline: 0.167em solid var(--toggle-off-color, #fff);
+  position: relative;
+  transition: background 0.15s ease, outline 0.15s ease;
+  flex-shrink: 0;
+
+  &.checked {
+    outline-color: var(--toggle-on-color, #71fade);
+  }
+}
+
+.thumb {
+  position: absolute;
+  top: 0.167em;
+  left: 0.167em;
+  width: 0.667em;
+  height: 0.667em;
+  border-radius: 50%;
+  background: var(--toggle-off-color, #fff);
+  transition: left 0.15s ease, background 0.15s ease;
+
+  &.checked {
+    left: 1.333em;
+    background: var(--toggle-on-color, #71fade);
+  }
+}
+
+.label {
+  color: #fff;
+  opacity: 0.7;
+  font-weight: 500;
+  line-height: normal;
+  letter-spacing: 0.047em;
+}
+
+.tooltipIcon {
+  font-size: 1.083em !important;
+  opacity: 0.3;
+  cursor: help;
+  color: #fff;
+  flex-shrink: 0;
+}

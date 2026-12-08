@@ -1,0 +1,60 @@
+/* Minimal on purpose: the learn-mode design isn't settled.
+   Each control can set --learn-inset on the class it passes in: an `inset`
+   value placing the outline relative to the control (negative is outside).
+   Nothing here affects layout. */
+.learnable {
+  /* The outline, hover tint and badge all use this. */
+  --learn-color: var(--a2a-orange);
+
+  position: relative;
+  cursor: pointer;
+}
+
+.learnable > * {
+  pointer-events: none;
+}
+
+/* Covers the control exactly so it gets no hover or press effects, even from
+   children that set their own pointer-events. */
+.learnable::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+/* The outline and hover tint. Border-box, so a thicker selected border grows
+   inward and the outer edge stays put. */
+.learnable::after {
+  content: '';
+  position: absolute;
+  inset: var(--learn-inset, 1px);
+  z-index: 1;
+  box-sizing: border-box;
+  border: 1px solid var(--learn-color);
+  pointer-events: none;
+}
+
+.learnable:hover::after {
+  background: color-mix(in srgb, var(--learn-color) 20%, transparent);
+}
+
+.learnable[data-selected]::after {
+  border-width: 3px;
+}
+
+/* Pinned inside the outline's top-right corner. CSS can't read one edge out
+   of --learn-inset, so this takes the outline's whole inset and frees the
+   bottom and left. */
+.badge {
+  position: absolute;
+  inset: var(--learn-inset, 1px);
+  bottom: auto;
+  left: auto;
+  z-index: 2;
+  padding: 1px 5px;
+  background: var(--learn-color);
+  color: white;
+  font-size: 10px;
+  white-space: nowrap;
+}

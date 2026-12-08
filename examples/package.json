@@ -1,10 +1,20 @@
 {
   "name": "magenta-rt-v2-examples",
+  "type": "module",
   "private": true,
   "workspaces": [
     "common/react_ui",
-    "mrt2/react_ui",
+    "mrt2/ui",
     "jam/ui",
-    "collider/ui"
-  ]
+    "collider/ui",
+    "hello_a2a/ui"
+  ],
+  "scripts": {
+    "lint": "npm run lint --workspaces --if-present",
+    "fix": "npm run fix --workspaces --if-present"
+  },
+  "devDependencies": {
+    "gts": "^7.0.0"
+  },
+  "prettier": "gts/.prettierrc.json"
 }

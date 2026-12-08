@@ -1,0 +1,166 @@
+.label {
+  &.noModel {
+    color: red;
+  }
+}
+
+/* Flags new models, after "MODEL" on the trigger. Out of the layout, so
+   showing it never moves the label. On one line there's no room after the
+   colon, so it sits in the button's padding left of the prefix and hides on
+   hover and while open, where it would break the pill. */
+.badge {
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 0.5em);
+  width: 0.6em;
+  height: 0.6em;
+  border-radius: 50%;
+  translate: 0 -50%;
+  transition: opacity 200ms;
+
+  &.stacked {
+    right: auto;
+    left: calc(100% + 0.5em);
+    width: 0.8em;
+    height: 0.8em;
+  }
+}
+
+/* Hides at once, then fades back in when the pointer leaves or the menu
+   closes. */
+:global(.MuiButton-root):hover .badge:not(.stacked),
+:global(.MuiButton-root)[aria-expanded='true'] .badge {
+  opacity: 0;
+  transition: none;
+}
+
+.badge,
+.newDot {
+  background: #7fb2ff;
+}
+
+.menu {
+  & :global(.MuiPaper-root) {
+    background: #141414;
+    border: 1px solid #2e2e2e;
+    border-radius: 12px;
+    color: #fff;
+  }
+
+  & :global(.MuiList-root) {
+    padding: 8px 0;
+  }
+}
+
+/* Six 48px rows show before the list scrolls; the footer stays put below it. */
+.models {
+  max-height: 288px;
+  overflow-y: auto;
+}
+
+/* Out-specifies MagentaDropdown's item rules, which these replace. */
+.menu :global(.MuiMenuItem-root).row {
+  height: 48px;
+  gap: 12px;
+  padding: 0 16px;
+  cursor: default;
+
+  &:hover {
+    background-color: transparent;
+  }
+
+  &.local {
+    cursor: pointer;
+
+    &:hover {
+      background-color: rgba(255, 255, 255, 0.05);
+    }
+
+    &:has(:global(.MuiIconButton-root):hover) {
+      background-color: transparent;
+    }
+  }
+
+  &:global(.Mui-selected),
+  &:global(.Mui-selected):hover {
+    background-color: #2a2a2a;
+  }
+}
+
+/* Marks a model the user hasn't seen yet. */
+.newDot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+
+  &.remote {
+    opacity: 0.5;
+  }
+}
+
+.name {
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.description {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #a3a3a5;
+  white-space: nowrap;
+}
+
+.action {
+  flex: none;
+  width: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.check {
+  color: #009954;
+}
+
+.deleteButton {
+  &:hover {
+    background-color: rgba(239, 68, 68, 0.15);
+    color: #ef4444;
+  }
+}
+
+.downloadButton {
+  color: #fff;
+
+  &:hover {
+    color: #fff;
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+}
+
+.empty {
+  opacity: 0.5;
+}
+
+.menu :global(.MuiMenuItem-root).footer {
+  height: 48px;
+  gap: 16px;
+  padding: 0 16px;
+
+  &:hover {
+    background-color: rgba(255, 255, 255, 0.05);
+  }
+}
+
+.footerIcon {
+  flex: none;
+  margin: 0 -2px;
+  color: #6a6a6a;
+}

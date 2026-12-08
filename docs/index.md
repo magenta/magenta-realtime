@@ -1,8 +1,8 @@
-# Magenta RealTime 2
+# Magenta RealTime 3
 
 [![CLI Tests](https://github.com/magenta/magenta-realtime/actions/workflows/cli_tests.yml/badge.svg)](https://github.com/magenta/magenta-realtime/actions/workflows/cli_tests.yml)
 
-Magenta RealTime 2 is a state-of-the-art open-weights model for real-time music generation.
+Magenta RealTime 3 is a state-of-the-art open-weights model for real-time music generation.
 Use this project to run inference, build a DAW plugin, or embed the model into new applications of your imagination.
 
 ::::{grid} 1 2 2 2
@@ -49,6 +49,7 @@ models
 :hidden:
 :caption: Inference
 inference
+audio_to_audio
 exporting
 benchmark
 testing

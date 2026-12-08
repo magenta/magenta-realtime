@@ -24,8 +24,15 @@ add_executable(mrt2_standalone MACOSX_BUNDLE
     MagentaRTStandaloneApp.mm
     MagentaRTAppController.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../../common/cpp/magenta_paths.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaBaseWebView.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaDevServerProbe.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaWebHostController.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaAudioFile.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaBaseAppController.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaModelManager.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaModelDownloader.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaUpdateChecker.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaOnboarding.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaSettings.mm
     ${APP_ICON}
 )
@@ -66,12 +73,14 @@ add_custom_target(deploy_mrt2_standalone
     COMMAND ${CMAKE_COMMAND} -E make_directory
         "$<TARGET_BUNDLE_DIR:mrt2_standalone>/Contents/Resources/ui"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/../react_ui/dist"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../ui/dist"
         "$<TARGET_BUNDLE_DIR:mrt2_standalone>/Contents/Resources/ui"
     # Copy mlx.metallib next to the binary
     COMMAND ${CMAKE_COMMAND} -E copy
         "${mlx_BINARY_DIR}/mlx/backend/metal/kernels/mlx.metallib"
         "$<TARGET_BUNDLE_DIR:mrt2_standalone>/Contents/MacOS/mlx.metallib"
+    COMMAND sh "${CMAKE_SOURCE_DIR}/examples/scripts/stamp-version.sh"
+        "$<TARGET_BUNDLE_DIR:mrt2_standalone>/Contents/Info.plist"
     # Code sign
     COMMAND codesign ${CODESIGN_FLAGS}
         "$<TARGET_BUNDLE_DIR:mrt2_standalone>/Contents/MacOS/mlx.metallib"

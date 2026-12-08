@@ -1,0 +1,11 @@
+{
+  "releases": [
+    {
+      "version": "3.0.0",
+      "url": "https://magenta.withgoogle.com",
+      "notes": [
+        "First release for Magenta RealTime 3"
+      ]
+    }
+  ]
+}

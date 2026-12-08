@@ -15,6 +15,25 @@
 #import <Foundation/Foundation.h>
 #include <magentart/realtime_runner.h>
 
+typedef NS_ENUM(int, MagentaParamAddress) {
+    MagentaParamTemperature     = 0,
+    MagentaParamTopK            = 1,
+    MagentaParamCfgMusicCoCa    = 3,
+    MagentaParamCfgNotes        = 4,
+    MagentaParamVolume          = 5,
+    MagentaParamMute            = 6,
+    MagentaParamUnmaskWidth     = 7,
+    MagentaParamBufferSize      = 8,
+    MagentaParamLatencyComp     = 9,
+    MagentaParamResetState      = 31,
+    MagentaParamBypass          = 32,
+    MagentaParamDrumless        = 39,
+    MagentaParamMidiGate        = 45,
+    MagentaParamOnsetMode       = 46,
+    MagentaParamSeedRotation    = 47,
+    MagentaParamCfgDrums        = 48,
+};
+
 // ─── Shared default parameter values ─────────────────────────────────────────
 // All values are native engine values — no display↔native remapping.
 // CFG params (notes, style/musiccoca, drums) range from 0 to 5.
@@ -38,6 +57,11 @@ static const float kColliderDefaultBufferSize     = 2.0f;
 + (NSString*)paramKeyForAddress:(int)address;
 + (BOOL)paramIsBool:(int)address;
 + (BOOL)shouldPersistParam:(int)address;
+
+/// Engine-free persistence: stores `value` under `<prefix>_Param_<key>`.
++ (void)saveParamValue:(float)value forKey:(NSString*)key prefix:(NSString*)prefix;
+/// The value saved under `<prefix>_Param_<key>`, or nil if none.
++ (NSNumber*)savedParamValueForKey:(NSString*)key prefix:(NSString*)prefix;
 
 + (void)applyParamToEngine:(magentart::core::RealtimeRunner*)engine
                    address:(int)address

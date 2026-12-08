@@ -889,7 +889,7 @@
                     "numoutlets": 1,
                     "outlettype": [ "" ],
                     "patching_rect": [ 28.0, 47.0, 380.00000566244125, 22.0 ],
-                    "text": "assets ~/Documents/Magenta/magenta-rt-v2/resources"
+                    "text": "assets ~/Documents/Magenta/magenta-rt-v3/resources"
                 }
             },
             {
@@ -900,7 +900,7 @@
                     "numoutlets": 1,
                     "outlettype": [ "" ],
                     "patching_rect": [ 45.0, 84.0, 590.0, 22.0 ],
-                    "text": "model ~/Documents/Magenta/magenta-rt-v2/models/mrt2_base/mrt2_base.mlxfn"
+                    "text": "model ~/Documents/Magenta/magenta-rt-v3/models/mrt2_base/mrt2_base.mlxfn"
                 }
             },
             {

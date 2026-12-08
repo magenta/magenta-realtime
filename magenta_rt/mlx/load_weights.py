@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Load JAX safetensors weights into the MLX MagentaRT2Sampler system."""
+"""Load JAX safetensors weights into the MLX MagentaRTSampler system."""
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -20,10 +20,24 @@ import numpy as np
 import safetensors.flax as safetensors_flax
 import flax.traverse_util as flaxtu
 
-from sequence_layers.mlx import basic_types as bt
-from sequence_layers.mlx import export
+import sequence_layers.mlx as sl
 
+from magenta_rt.mlx.quantize import quantize_model
 from .spectrostream.load_weights import load_spectrostream_weights
+
+
+def materialize_deferred(model, batch_size, input_spec, *, constants=None):
+  """Run a dummy 1-frame step to materialize all deferred MLX layers."""
+  x_values = mx.zeros(
+      (batch_size, 1) + input_spec.shape, dtype=input_spec.dtype
+  )
+  x_mask = mx.ones((batch_size, 1), dtype=mx.bool_)
+  x = sl.Sequence(x_values, x_mask)
+  state = model.get_initial_state(
+      batch_size, input_spec, training=False, constants=constants
+  )
+  model.step(x, state, training=False, constants=constants)
+  mx.eval(model.parameters())
 
 
 def _load_jax_params(path):
@@ -88,108 +102,71 @@ def _load_attention_weights(mlx_attn, jax_attn_params, jax_output_params=None):
   # Get the inner attention module (unwrap Deferred)
   inner = _get_inner(mlx_attn)
 
-  # Query/Key/Value projections
   if 'query_key_value_projection' in jax_attn_params:
-    # Combined QKV projection
     qkv_kernel = np.array(jax_attn_params['query_key_value_projection']['kernel'])
-    # Shape: [in, 3, heads, uph]
-    q_kernel = qkv_kernel[:, 0, :, :]  # [in, heads, uph]
-    k_kernel = qkv_kernel[:, 1, :, :]
-    v_kernel = qkv_kernel[:, 2, :, :]
-  elif 'key_value_projection' in jax_attn_params:
-    # Streaming attention: separate query, combined key+value
-    q_kernel = np.array(jax_attn_params['query_projection']['kernel'])  # [in, heads, uph]
-    kv_kernel = np.array(jax_attn_params['key_value_projection']['kernel'])  # [source, 2, heads, uph]
-    k_kernel = kv_kernel[:, 0, :, :]
-    v_kernel = kv_kernel[:, 1, :, :]
-  elif 'shared_key_value_projection' in jax_attn_params:
-    # Streaming attention: shared KV
-    q_kernel = np.array(jax_attn_params['query_projection']['kernel'])
-    shared_kv = np.array(jax_attn_params['shared_key_value_projection']['kernel'])
-    k_kernel = shared_kv
-    v_kernel = shared_kv
+    # Shape: [in, 2|3, heads, uph]
+    inner.qkv_proj = _to_mx(qkv_kernel.reshape(qkv_kernel.shape[0], -1))
+    if 'bias' in jax_attn_params['query_key_value_projection']:
+      inner.qkv_bias = _to_mx(
+          np.array(jax_attn_params['query_key_value_projection']['bias']).reshape(-1)
+      )
   else:
-    # Separate Q/K/V projections
     q_kernel = np.array(jax_attn_params['query_projection']['kernel'])
-    k_kernel = np.array(jax_attn_params['key_projection']['kernel'])
-    v_kernel = np.array(jax_attn_params['value_projection']['kernel'])
-
-  # Reshape kernel: [in, heads, uph] -> [in, heads*uph]
-  # Reshape kernel: [in, heads, uph] -> [in, heads*uph]
-  # Note: attention uses mx.matmul(x, proj) so proj should be [in, out]
-  def reshape_proj(kernel):
-    in_dim = kernel.shape[0]
-    out_dim = int(np.prod(kernel.shape[1:]))
-    return kernel.reshape(in_dim, out_dim)
-
-  q_flat = reshape_proj(q_kernel)
-  k_flat = reshape_proj(k_kernel)
-  v_flat = reshape_proj(v_kernel)
-
-  if hasattr(inner, 'qkv_proj'):
-    inner.qkv_proj = _to_mx(np.concatenate([q_flat, k_flat, v_flat], axis=-1))
-    if hasattr(inner, 'q_proj'): del inner.q_proj
-    if hasattr(inner, 'k_proj'): del inner.k_proj
-    if hasattr(inner, 'v_proj'): del inner.v_proj
-    if hasattr(inner, 'kv_proj'): del inner.kv_proj
-  elif hasattr(inner, 'kv_proj'):
+    q_flat = q_kernel.reshape(q_kernel.shape[0], -1)
+    if 'key_value_projection' in jax_attn_params:
+      kv_kernel = np.array(jax_attn_params['key_value_projection']['kernel'])
+      kv_flat = kv_kernel.reshape(kv_kernel.shape[0], -1)
+      kv_bias_scopes = [jax_attn_params['key_value_projection']]
+    elif 'shared_key_value_projection' in jax_attn_params:
+      skv_kernel = np.array(jax_attn_params['shared_key_value_projection']['kernel'])
+      kv_flat = skv_kernel.reshape(skv_kernel.shape[0], -1)
+      kv_bias_scopes = [jax_attn_params['shared_key_value_projection']]
+    else:
+      k_kernel = np.array(jax_attn_params['key_projection']['kernel'])
+      v_kernel = np.array(jax_attn_params['value_projection']['kernel'])
+      kv_flat = np.concatenate(
+          [k_kernel.reshape(k_kernel.shape[0], -1), v_kernel.reshape(v_kernel.shape[0], -1)],
+          axis=-1,
+      )
+      kv_bias_scopes = [
+          jax_attn_params['key_projection'],
+          jax_attn_params['value_projection'],
+      ]
     inner.q_proj = _to_mx(q_flat)
-    inner.kv_proj = _to_mx(np.concatenate([k_flat, v_flat], axis=-1))
-    if hasattr(inner, 'k_proj'): del inner.k_proj
-    if hasattr(inner, 'v_proj'): del inner.v_proj
-  else:
-    inner.q_proj = _to_mx(q_flat)
-    inner.k_proj = _to_mx(k_flat)
-    inner.v_proj = _to_mx(v_flat)
+    inner.kv_proj = _to_mx(kv_flat)
+    if 'bias' in jax_attn_params['query_projection']:
+      inner.q_bias = _to_mx(
+          np.array(jax_attn_params['query_projection']['bias']).reshape(-1)
+      )
+    if all('bias' in s for s in kv_bias_scopes):
+      inner.kv_bias = _to_mx(
+          np.concatenate([np.array(s['bias']).reshape(-1) for s in kv_bias_scopes], axis=-1)
+      )
 
   # Per-dim scale
   if 'per_dim_scale' in jax_attn_params:
-    assert hasattr(inner, "_per_dim_scale")
-    inner._per_dim_scale = _to_mx(jax_attn_params['per_dim_scale'])
+    assert inner.per_dim_scale is not None
+    inner.per_dim_scale = _to_mx(jax_attn_params['per_dim_scale'])
 
   # Sink embeddings
   if 'sink_key_embeddings' in jax_attn_params:
     inner.sink_key_embeddings = _to_mx(jax_attn_params['sink_key_embeddings'])
   if 'sink_value_embeddings' in jax_attn_params:
     inner.sink_value_embeddings = _to_mx(jax_attn_params['sink_value_embeddings'])
+  if 'sink_scalars' in jax_attn_params:
+    inner.sink_scalars = _to_mx(jax_attn_params['sink_scalars'])
 
 
 def _load_rms_norm(mlx_norm, jax_params):
   """Load RMSNormalization weights."""
-  scale = _to_mx(jax_params['scale'])
-  # Trigger lazy initialization if needed
-  if mlx_norm._rms_norm is None and not hasattr(mlx_norm, '_scale'):
-    # Initialize with dummy shape
-    dummy_shape = (1, 1) + scale.shape
-    mlx_norm._ensure_initialized(dummy_shape)
-
-  if mlx_norm._use_builtin and mlx_norm._rms_norm is not None:
-    mlx_norm._rms_norm.weight = scale
-  elif hasattr(mlx_norm, '_scale') and mlx_norm._scale is not None:
-    mlx_norm._scale = scale
-  else:
-    mlx_norm.weight = scale
+  mlx_norm.scale = _to_mx(jax_params['scale'])
 
 
 def _load_layer_norm(mlx_norm, jax_params):
   """Load LayerNormalization weights."""
-  scale = _to_mx(jax_params['scale'])
-  bias = _to_mx(jax_params['bias']) if 'bias' in jax_params else None
-
-  # Trigger lazy initialization if needed
-  if mlx_norm._layer_norm is None and mlx_norm._manual_scale is None:
-    dummy_shape = (1, 1) + scale.shape
-    mlx_norm._ensure_initialized(dummy_shape)
-
-  if mlx_norm._use_builtin and mlx_norm._layer_norm is not None:
-    mlx_norm._layer_norm.weight = scale
-    if bias is not None:
-      mlx_norm._layer_norm.bias = bias
-  else:
-    if mlx_norm._manual_scale is not None:
-      mlx_norm._manual_scale = scale
-    if bias is not None and mlx_norm._manual_bias is not None:
-      mlx_norm._manual_bias = bias
+  mlx_norm.scale = _to_mx(jax_params['scale'])
+  if 'bias' in jax_params:
+    mlx_norm.bias = _to_mx(jax_params['bias'])
 
 
 def _load_dense(mlx_dense, jax_params):
@@ -198,9 +175,9 @@ def _load_dense(mlx_dense, jax_params):
   if hasattr(inner, 'inner') and inner.inner is not None:
     inner = inner.inner
   kernel = np.array(jax_params['kernel'])
-  inner._linear.weight = _to_mx(kernel.T)
+  inner.linear.weight = _to_mx(kernel.T)
   if 'bias' in jax_params:
-    inner._linear.bias = _to_mx(jax_params['bias'])
+    inner.linear.bias = _to_mx(jax_params['bias'])
 
 
 def _get_inner(layer):
@@ -211,14 +188,25 @@ def _get_inner(layer):
   return inner
 
 
+def _load_lstm(mlx_lstm, jax_params):
+  """Load LSTM weights."""
+  inner = _get_inner(mlx_lstm)
+  kernel = np.array(jax_params['kernel']['kernel'])
+  recurrent_kernel = np.array(jax_params['recurrent_kernel']['kernel'])
+
+  inner.Wx = _to_mx(kernel.T)
+  inner.Wh = _to_mx(recurrent_kernel.T)
+  if 'bias' in jax_params:
+    inner.bias = _to_mx(jax_params['bias'])
+
+
 def _load_attn_residual(mlx_residual, jax_params):
   """Load attention residual block.
 
   MLX body: [RMSNorm(pre), Attention(Deferred), EinsumDense(output), CheckpointName, RMSNorm(post), Dropout]
   JAX: attention/{q,k,v projections, per_dim_scale}, output_projection/{kernel}, pre_norm/{scale}, post_norm/{scale}
   """
-  body = mlx_residual.body
-  layers = body.layers if hasattr(body, 'layers') else [body]
+  layers = mlx_residual.layers
 
   rms_count = 0
   for layer in layers:
@@ -229,6 +217,8 @@ def _load_attn_residual(mlx_residual, jax_params):
       _load_attention_weights(layer, jax_params['attention'], None)
     elif 'EinsumDense' in t:
       inner.kernel = _to_mx(jax_params['output_projection']['kernel'])
+      if 'bias' in jax_params['output_projection']:
+        inner.bias = _to_mx(jax_params['output_projection']['bias'])
     elif 'RMS' in t:
       norm_key = 'pre_norm' if rms_count == 0 else 'post_norm'
       _load_rms_norm(layer, jax_params[norm_key])
@@ -245,8 +235,7 @@ def _load_ffn_residual(mlx_residual, jax_params):
   MLX body: [RMSNorm(pre), Dense(ffn_layer1), Dropout, Dense(ffn_layer2), CheckpointName, RMSNorm(post), Dropout]
   JAX: ffn_layer1/{kernel,bias}, ffn_layer2/{kernel,bias}, pre_norm/{scale}, post_norm/{scale}
   """
-  body = mlx_residual.body
-  layers = body.layers if hasattr(body, 'layers') else [body]
+  layers = mlx_residual.layers
 
   rms_count = 0
   dense_count = 0
@@ -304,10 +293,10 @@ def _load_transformer(mlx_xformer, jax_xformer_params):
 def load_weights(
     mrt_sampler, checkpoint_path, num_input_channels, constants=None,
 ):
-  """Load JAX safetensors checkpoint into MLX MagentaRT2Sampler.
+  """Load JAX safetensors checkpoint into MLX MagentaRTSampler.
 
   Args:
-    mrt_sampler: MLX MagentaRT2Sampler instance.
+    mrt_sampler: MLX MagentaRTSampler instance.
     checkpoint_path: Path to the safetensors checkpoint.
     num_input_channels: Total encoder input width.
     constants: Constants dict for materializing deferred layers.
@@ -315,7 +304,7 @@ def load_weights(
   # 1. Materialize deferred layers
   print('Materializing deferred layers...')
   input_width = num_input_channels
-  input_spec = bt.ShapeDType((input_width,), mx.int32)
+  input_spec = sl.ShapeDType((input_width,), mx.int32)
   if constants is None:
     constants = {
       'classifier_free_guidance_scale_musiccoca': mx.array([1.0]),
@@ -323,7 +312,7 @@ def load_weights(
       'temperature': mx.array([1.0]),
       'top_k': mx.array([40]),
     }
-  export._materialize_deferred(
+  materialize_deferred(
       mrt_sampler, batch_size=1, input_spec=input_spec, constants=constants,
   )
   print('Materialized ✓')
@@ -382,7 +371,7 @@ def load_weights(
     for layer in mlx_mulan_serial.layers:
       inner = _get_inner(layer)
       if type(inner).__name__ == 'Embedding':
-        inner._embedding.weight = _to_mx(
+        inner.embedding = _to_mx(
             jax_mulan['mulan_dequantizer']['embedding']
         )
         loaded_count += 1
@@ -409,15 +398,36 @@ def load_weights(
       raise ValueError('Regular embedder Embedding not found in branch 1')
 
     print('  Branched encoder embeddings loaded.')
+  elif 'encoder_embedding' in jax_enc:
+    print('  Detected regular (non-branched) encoder embedding.')
+    for layer in mlx_enc_body.layers:
+      if type(layer).__name__ == 'MultiChannelEmbedding':
+        layer.embedding = _to_mx(jax_enc['encoder_embedding']['embedding'])
+        loaded_count += 1
+        break
+    else:
+      raise ValueError('MultiChannelEmbedding not found in encoder body')
+    print('  Regular encoder embedding loaded.')
   else:
     raise ValueError(
         'Could not find encoder embedding in checkpoint. '
         f'Available keys: {list(jax_enc.keys())}'
     )
 
+  # encoder transformer
+  if 'transformer' in jax_enc:
+    print('  Loading encoder transformer...')
+    for layer in mlx_enc_body.layers:
+      if type(layer).__name__ == 'SLTransformer':
+        _load_transformer(layer, jax_enc['transformer'])
+        loaded_count += 1
+        break
+    else:
+      raise ValueError("SLTransformer not found in encoder body")
+
   # encoder_ln (LayerNormalization)
   for layer in mlx_enc_body.layers:
-    if type(layer).__name__ == 'LayerNormalization':
+    if isinstance(layer, sl.LayerNormalization):
       _load_layer_norm(layer, jax_enc['encoder_ln'])
       loaded_count += 1
       break
@@ -433,14 +443,33 @@ def load_weights(
   jax_emb = jax_dec['decoder_embedding']
   # The embedder is a Serial with Embedding + Scale
   embed_layer, scale_layer = mlx_dec.embedder.layers
-  embed_layer._embedding.weight = _to_mx(jax_emb["embedding"]["embedding"])
+  embed_layer.embedding = _to_mx(jax_emb["embedding"]["embedding"])
   loaded_count += 1
 
-  # Temporal body: Serial with SLTransformer
-  print('Loading temporal body (transformer)...')
+  # Temporal body: Serial with SLTransformer (and optional LSTM)
+  print('Loading temporal body...')
   jax_temporal = jax_dec['temporal_body']
-  mlx_temporal_xformer = mlx_dec.temporal_body.layers[0]  # SLTransformer
-  _load_transformer(mlx_temporal_xformer, jax_temporal['transformer'])
+  if 'augment_inputs_with_lstm' in jax_temporal:
+    print('  Found LSTM memory extension.')
+    # 1. LSTM
+    jax_parallel = jax_temporal['augment_inputs_with_lstm']
+    jax_lstm = jax_parallel['lstm_memory']
+    mlx_parallel = mlx_dec.temporal_body.layers[0]
+    mlx_lstm = mlx_parallel.layers[1]
+    _load_lstm(mlx_lstm, jax_lstm)
+
+    # 2. Projection
+    jax_dense_proj = jax_temporal['project_augmented_inputs']
+    mlx_dense_proj = mlx_dec.temporal_body.layers[1]
+    _load_dense(mlx_dense_proj, jax_dense_proj)
+
+    # 3. Transformer
+    mlx_temporal_xformer = mlx_dec.temporal_body.layers[2]
+    _load_transformer(mlx_temporal_xformer, jax_temporal['transformer'])
+  else:
+    print('  Standard transformer body.')
+    mlx_temporal_xformer = mlx_dec.temporal_body.layers[0]
+    _load_transformer(mlx_temporal_xformer, jax_temporal['transformer'])
   loaded_count += 1
 
   # Depth body: Serial with [depth_input_adapter, transformer, final_ln, to_logits]
@@ -474,7 +503,7 @@ def load_weights(
 
   # Final LayerNorm
   for layer in mlx_depth_body.layers:
-    if type(layer).__name__ == 'LayerNormalization':
+    if isinstance(layer, sl.LayerNormalization):
       _load_layer_norm(layer, jax_depth['final_ln'])
       loaded_count += 1
       break

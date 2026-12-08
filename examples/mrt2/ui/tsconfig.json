@@ -1,0 +1,12 @@
+{
+  "extends": "../../common/react_ui/tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "juce/juce": ["./src/lib/juce/juce.js"],
+      "@/*": ["./src/*"],
+      "%/*": ["../resources/img/*"]
+    },
+    "types": ["node"]
+  },
+  "include": ["src/**/*", "vite.config.ts"]
+}

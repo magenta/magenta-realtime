@@ -1,0 +1,53 @@
+.container {
+  flex: 1 1 0px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.modeSwitchWrapper {
+  display: flex;
+}
+
+.jamBox {
+  display: inline-flex;
+  height: 44px;
+  box-sizing: border-box;
+  padding: 2px;
+  align-items: center;
+  background: #1A1A1D;
+  border: 1px solid rgba(255, 255, 255, 0);
+  border-radius: 10px;
+}
+
+.modeTab {
+  height: 100%;
+  padding: 0 24px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 400;
+  font-family: 'Google Sans', system-ui, sans-serif;
+  letter-spacing: 0.5px;
+  text-transform: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.45);
+  transition: all 0.15s ease;
+  border: none;
+  outline: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.modeTabActive {
+  background: #36373A;
+}
+
+.sliders {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding-right: 24px;
+}

@@ -61,6 +61,13 @@ def _make_interpreter(model_path: str):
   return interp
 
 
+def _l2_normalize(embeddings: np.ndarray) -> np.ndarray:
+  """L2-normalizes embeddings along the last axis (leaving zero vectors unchanged)."""
+  arr = np.asarray(embeddings, dtype=np.float32)
+  norms = np.linalg.norm(arr, axis=-1, keepdims=True)
+  return np.divide(arr, norms, out=arr.copy(), where=norms > 0)
+
+
 @dataclasses.dataclass
 class MusicCoCaConfiguration:
   """Configuration parameters for MusicCoCa."""
@@ -105,7 +112,7 @@ class MusicCoCaBase(abc.ABC):
       seed: Random seed for mapper noise (only used when use_mapper=True).
 
     Returns:
-      A batch of style embeddings of shape (B, self.config.embedding_dim).
+      A batch of L2-normalized style embeddings of shape (B, self.config.embedding_dim).
     """
     ...
 
@@ -120,7 +127,9 @@ class MusicCoCaBase(abc.ABC):
       batch_clips: A batch of audio clips of shape (B, clip_length_samples).
 
     Returns:
-      A batch of style embeddings of shape (B, self.config.embedding_dim).
+      A batch of unnormalized style embeddings of shape
+      (B, self.config.embedding_dim); `embed_batch_audio` L2-normalizes them
+      after pooling.
     """
     ...
 
@@ -128,7 +137,7 @@ class MusicCoCaBase(abc.ABC):
   def tokenize(
       self, embeddings: StyleEmbedding | BatchStyleEmbedding
   ) -> StyleTokens | BatchStyleTokens:
-    """Tokenizes a batch of embeddings using RVQ quantization."""
+    """L2-normalizes and tokenizes embeddings using RVQ quantization."""
     ...
 
   def embed_batch_text(
@@ -137,7 +146,7 @@ class MusicCoCaBase(abc.ABC):
       use_mapper: bool = False,
       seed: int = 0,
   ) -> BatchStyleEmbedding:
-    """Embeds text into a common embedding space.
+    """Embeds text into a common L2-normalized embedding space.
 
     Args:
       batch_text: A list of text strings of length B.
@@ -145,7 +154,7 @@ class MusicCoCaBase(abc.ABC):
       seed: Random seed for mapper noise (only used when use_mapper=True).
 
     Returns:
-      A batch of style embeddings of shape (B, self.config.embedding_dim).
+      A batch of L2-normalized style embeddings of shape (B, self.config.embedding_dim).
     """
     # Handle empty list.
     if not batch_text:
@@ -173,8 +182,9 @@ class MusicCoCaBase(abc.ABC):
       mono_strategy: The strategy to use for converting to mono.
 
     Returns:
-      A batch of style embeddings of shape (B, embedding_dim) if
-      pool_across_time is True, otherwise (B, num_clips, embedding_dim).
+      A batch of L2-normalized style embeddings of shape (B, embedding_dim) if
+      pool_across_time is True (raw clip embeddings are averaged, then
+      normalized), otherwise (B, num_clips, embedding_dim).
     """
     # Handle empty list.
     if not batch_audio:
@@ -250,9 +260,12 @@ class MusicCoCaBase(abc.ABC):
       )
     assert embeddings.shape == (num_audio, num_clips, self.config.embedding_dim)
 
-    # Pool across clips uniformly spaced by hop length.
+    # Pool across clips uniformly spaced by hop length, then L2-normalize, as
+    # in training (average the raw clip embeddings, then normalize).
     if pool_across_time:
       embeddings = np.mean(embeddings, axis=1)
+    if num_clips > 0:
+      embeddings = _l2_normalize(embeddings)
 
     return embeddings
 
@@ -264,7 +277,7 @@ class MusicCoCaBase(abc.ABC):
       seed: int = 0,
       **audio_kwargs,
   ) -> StyleEmbedding | BatchStyleEmbedding:
-    """Embeds text or audio into a common embedding space.
+    """Embeds text or audio into a common L2-normalized embedding space.
 
     Args:
       text_or_audio: A text string, audio waveform, or batch of either.
@@ -486,6 +499,7 @@ class MusicCoCa(MusicCoCaBase):
         mapper_output_details = mapper.get_output_details()
         rng = np.random.RandomState(seed)
         noise = rng.randn(*emb.shape).astype(np.float32)
+        # Mapper expects the raw (unnormalized) text-encoder output.
         mapper.set_tensor(
             mapper_input_details[0]['index'],
             emb.reshape(mapper_input_details[0]['shape']),
@@ -498,9 +512,8 @@ class MusicCoCa(MusicCoCaBase):
         emb = mapper.get_tensor(
             mapper_output_details[0]['index']
         ).flatten().astype(np.float32)
-        emb = emb / np.linalg.norm(emb)
 
-      embeddings.append(emb)
+      embeddings.append(_l2_normalize(emb))
 
     return np.array(embeddings)
 
@@ -552,7 +565,7 @@ class MusicCoCa(MusicCoCaBase):
   def tokenize(
       self, embeddings: StyleEmbedding | BatchStyleEmbedding
   ) -> StyleTokens | BatchStyleTokens:
-    """Tokenizes embeddings using the pretrained vector quantizer TFLite."""
+    """L2-normalizes and tokenizes embeddings via the pretrained vector quantizer."""
     if embeddings.shape[-1] != self.config.embedding_dim:
       raise ValueError(
           f'Embedding dimension must be {self.config.embedding_dim}, got'
@@ -567,6 +580,7 @@ class MusicCoCa(MusicCoCaBase):
 
     all_tokens = []
     for emb in flat_embeddings:
+      emb = _l2_normalize(emb)
       q.set_tensor(
           q_input_details[0]['index'],
           emb.reshape(q_input_details[0]['shape']),
@@ -599,6 +613,7 @@ class MockMusicCoCa(MusicCoCaBase):
           f'Embedding dimension must be {self.config.embedding_dim}, got'
           f' {embeddings.shape[-1]}.'
       )
+    embeddings = _l2_normalize(embeddings)
     seed = int(
         hashlib.sha256(embeddings.tobytes()).hexdigest(), 16
     ) % 2**32
@@ -621,9 +636,8 @@ class MockMusicCoCa(MusicCoCaBase):
     for s in batch_text:
       seed = int(hashlib.sha256(s.encode('utf-8')).hexdigest(), 16) % 2**32
       np.random.seed(seed)
-      result.append(
-          np.random.randn(self.config.embedding_dim).astype(np.float32)
-      )
+      vec = np.random.randn(self.config.embedding_dim).astype(np.float32)
+      result.append(_l2_normalize(vec))
     return np.array(result)
 
   def _embed_batch_clips(

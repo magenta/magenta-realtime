@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Magenta RealTime 2 models."""
+"""Magenta RealTime models."""
 
 import abc
 from collections.abc import Sequence
@@ -27,6 +27,9 @@ from . import depthformer
 from . import transformer
 
 from magenta_rt.config import (  # noqa: F401
+    CFG_CONDITIONING_A2A_AUDIO_0TO2,
+    CFG_CONDITIONING_A2A_MUSICCOCA_M1TO4,
+    CFG_CONDITIONING_A2A_ROLE_M1TO4,
     CFG_CONDITIONING_DRUMS,
     CFG_CONDITIONING_MUSICCOCA_NOTES,
     DRUM_PIANOROLL,
@@ -36,13 +39,14 @@ from magenta_rt.config import (  # noqa: F401
     M_SHALLOW_TPU_OPTIMIZED,
     MUSICCOCA,
     ModelSpec,
-    NUM_RESERVED_TOKENS,
     PIANOROLL_WITH_ONSETS,
+    ROLE,
     S,
     SPECTROSTREAM,
-    TOKEN_DROPOUT_PROB,
+    INPUT_SPECTROSTREAM,
     TokensConfig,
     XXL_SHALLOW,
+    XXL_SHALLOW_10,
 )
 
 
@@ -100,8 +104,8 @@ def branch_config(
   )
 
 
-class MagentaRT2ModelBase(metaclass=abc.ABCMeta):
-  """Magenta RealTime 2 base model."""
+class MagentaRTMIDIBase(metaclass=abc.ABCMeta):
+  """Magenta RealTime MIDI base model."""
 
   encoder_size: ModelSpec = L_SHALLOW_TPU_OPTIMIZED
   decoder_temporal_size: ModelSpec = XXL_SHALLOW
@@ -465,7 +469,7 @@ class MagentaRT2ModelBase(metaclass=abc.ABCMeta):
 
 
 
-class MagentaRT2ModelSmall(MagentaRT2ModelBase):
+class MagentaRTMIDISmall(MagentaRTMIDIBase):
   encoder_size: ModelSpec = S
   decoder_temporal_size: ModelSpec = L_TPU_OPTIMIZED
   decoder_depth_size: ModelSpec = M_SHALLOW_TPU_OPTIMIZED
@@ -476,17 +480,371 @@ class MagentaRT2ModelSmall(MagentaRT2ModelBase):
   decoder_temporal_cross_attention_max_past_horizon: int = 41
 
 
+class MagentaRTA2A(metaclass=abc.ABCMeta):
+  """Magenta RT 3 audio-to-audio (A2A) model."""
+
+  # 10-layer, 3072d
+  encoder_size: ModelSpec = XXL_SHALLOW_10
+  # 10-layer, 3072d
+  decoder_temporal_size: ModelSpec = XXL_SHALLOW_10
+  # 6-layer, 1024d
+  decoder_depth_size: ModelSpec = L_SHALLOW_TPU_OPTIMIZED_6
+
+  self_attention_use_separate_qkv: bool = True
+  cross_attention_use_separate_kv: bool = True
+  temporal_transformer_self_attention_use_kv_cache_ringbuffer: bool = False
+  temporal_transformer_cross_attention_use_kv_cache_ringbuffer: bool = False
+
+  param_dtype: sl.DType = jnp.float32
+  compute_dtype: sl.DType = jnp.bfloat16
+
+  # Number of attention sink embeddings to use in the encoder and temporal
+  # decoder.
+  num_attention_sink_embeddings: int = 0
+
+  # If True, use attention sink scalars in the encoder and temporal decoder.
+  # Incompatible with num_attention_sink_embeddings > 0.
+  use_attention_sink_scalars: bool = True
+
+  # Whether to use RoPE positional embeddings in all transformer modules
+  # (encoder, temporal decoder, depth decoder). If False, no positional
+  # embeddings are used, i.e., "NoPE".
+  use_rope: bool = True
+
+  encoder_max_past_horizon: int = 50
+  decoder_temporal_self_attention_max_past_horizon: int = 50
+  decoder_temporal_cross_attention_max_past_horizon: int = 50
+
+  dropout_prob: float = 0.1
+
+  # Optional dropout probability for decoder temporal self-attention. If not
+  # specified, the default `dropout_prob` will be used. A high value "blurs"
+  # the model's view of its own past output. This can be useful to encourage
+  # Audio-to-Audio models to rely more on the encoder-side input signal.
+  temporal_self_attention_dropout_prob: float | None = 0.999
+  # The alpha parameter for distance-aware self-attention dropout in the
+  # temporal decoder. If None, standard dropout is used (constant rate).
+  temporal_dropout_alpha: float | None = 0.9
+
+  # Whether attention layers learn a per-dimension query scale. If False,
+  # queries are scaled by 1/sqrt(dim_per_head).
+  attention_per_dim_scale: bool = False
+
+  # Use 12 RVQ tokens for SoundStream output
+  spectrostream: TokensConfig = SPECTROSTREAM
+
+  @property
+  def target_tokens_config(self) -> TokensConfig:
+    tt_config = dataclasses.replace(
+        self.spectrostream,
+        key='ss_target_tokens'
+    )
+    return tt_config
+
+  @property
+  def input_configs(self) -> Sequence[TokensConfig]:
+    return (
+        MUSICCOCA,
+        INPUT_SPECTROSTREAM,
+        ROLE,
+        CFG_CONDITIONING_A2A_MUSICCOCA_M1TO4,
+        CFG_CONDITIONING_A2A_AUDIO_0TO2,
+        CFG_CONDITIONING_A2A_ROLE_M1TO4,
+    )
+
+  @property
+  def input_num_channels(self) -> int:
+    return sum(cfg.rvq_truncation_level for cfg in self.input_configs)
+
+  @property
+  def input_frame_rate(self) -> float:
+    frame_rates = {cfg.frame_rate for cfg in self.input_configs}
+    if len(frame_rates) != 1:
+      raise ValueError(
+          f'Input configs have different frame rates: {frame_rates}'
+      )
+    return frame_rates.pop()
+
+  def depthformer_config(self):
+    """Returns the configuration for the Depthformer EncoderDecoder model."""
+
+    encoder_spec = dataclasses.replace(
+        self.encoder_size, dropout_prob=self.dropout_prob
+    )
+    decoder_temporal_spec = dataclasses.replace(
+        self.decoder_temporal_size, dropout_prob=self.dropout_prob
+    )
+    decoder_depth_spec = dataclasses.replace(
+        self.decoder_depth_size, dropout_prob=0.0
+    )
+    # Convert from decoder_temporal_spec to decoder_depth_spec if different.
+    if decoder_temporal_spec.model_dims != decoder_depth_spec.model_dims:
+      depth_input_adapter = sl.Dense.Config(
+          decoder_depth_spec.model_dims,
+          use_bias=False,
+          param_dtype=self.param_dtype,
+          compute_dtype=self.compute_dtype,
+          name='depth_input_adapter',
+      )
+    else:
+      depth_input_adapter = sl.Identity.Config(name='depth_input_adapter')
+
+    musiccoca_cfg = self.input_configs[0]
+    assert musiccoca_cfg.key == 'mulan_tokens_25hz', (
+        f'Expected first input config to be MusicCoCa, got {musiccoca_cfg.key}'
+    )
+
+    offset = (
+        np.arange(musiccoca_cfg.rvq_truncation_level)
+        * musiccoca_cfg.per_rvq_vocab_size
+    )
+
+    musiccoca_embedder = sl.Serial.Config(
+        [
+            sl.Lambda.Config(
+                lambda x: x + offset,
+                mask_required=False,
+                expected_input_spec=sl.ShapeDType(
+                    shape=[musiccoca_cfg.rvq_truncation_level],
+                    dtype=jnp.int32,
+                ),
+            ),
+            sl.Embedding.Config(
+                dimension=musiccoca_cfg.embedding_size,
+                num_embeddings=musiccoca_cfg.rvq_levels
+                * musiccoca_cfg.per_rvq_vocab_size,
+                compute_dtype=self.compute_dtype,
+                param_dtype=self.param_dtype,
+                embedding_init=jax.nn.initializers.zeros,
+                name='mulan_dequantizer',
+            ),
+            sl.Lambda.Config(
+                lambda x: jnp.sum(x, axis=-2),
+                mask_required=False,
+                expected_input_spec=sl.ShapeDType(
+                    shape=[
+                        musiccoca_cfg.rvq_truncation_level,
+                        musiccoca_cfg.embedding_size,
+                    ],
+                    dtype=self.compute_dtype,
+                ),
+            ),
+            sl.Dense.Config(
+                encoder_spec.model_dims,
+                use_bias=False,
+                param_dtype=self.param_dtype,
+                compute_dtype=self.compute_dtype,
+                name='depth_input_adapter',
+            ),
+        ],
+        name='mulan_embedder',
+    )
+
+    # Other condition embedder (pianoroll, etc.)
+    num_embeddings_per_channel = []
+    for cfg in self.input_configs[1:]:
+      num_embeddings_per_channel += [
+          cfg.per_rvq_vocab_size
+      ] * cfg.rvq_truncation_level
+
+    num_regular_channels = (
+        self.input_num_channels - musiccoca_cfg.rvq_truncation_level
+    )
+    regular_embedder = transformer.MultiChannelEmbedding.Config(
+        num_embeddings_per_channel=num_embeddings_per_channel,
+        dimension=encoder_spec.model_dims,
+        num_channels=num_regular_channels,
+        reduction_fn=jnp.mean,
+        param_dtype=self.param_dtype,
+        compute_dtype=self.compute_dtype,
+        name='regular_embedder',
+    )
+
+    encoder_embedding = branch_config(
+        [
+            musiccoca_cfg.rvq_truncation_level,
+            num_regular_channels,
+        ],
+        musiccoca_embedder,
+        regular_embedder,
+    )
+
+    std_temporal_transformer = transformer.SLTransformer.Config(
+        model_dimension=decoder_temporal_spec.model_dims,
+        num_layers=1
+        if decoder_temporal_spec.use_repeat_layers
+        else decoder_temporal_spec.num_layers,
+        use_repeated=decoder_temporal_spec.use_repeat_layers,
+        num_repeats=decoder_temporal_spec.num_layers
+        if decoder_temporal_spec.use_repeat_layers
+        else 1,
+        ffn_dim=decoder_temporal_spec.hidden_dims,
+        num_heads=decoder_temporal_spec.num_heads,
+        units_per_head=decoder_temporal_spec.dim_per_head,
+        dropout_rate=decoder_temporal_spec.dropout_prob,
+        self_attention_dropout_rate=self.temporal_self_attention_dropout_prob,
+        distance_aware_dropout_alpha=self.temporal_dropout_alpha,
+        max_past_horizon=self.decoder_temporal_self_attention_max_past_horizon,
+        max_future_horizon=0,
+        use_rope=self.use_rope,
+        ffn_gated=decoder_temporal_spec.ffn_use_gated_activation,
+        attention_zero_fully_masked=self.num_attention_sink_embeddings
+        + self.use_attention_sink_scalars
+        == 0,
+        use_cross_attention=True,
+        cross_attention_source_name='source',
+        use_streaming_cross_attention=True,
+        streaming_cross_attention_max_past_horizon=self.decoder_temporal_cross_attention_max_past_horizon,
+        streaming_cross_attention_max_future_horizon=0,
+        streaming_cross_attention_use_query_delay_buffer=False,
+        num_attention_sink_embeddings=self.num_attention_sink_embeddings,
+        use_attention_sink_scalars=self.use_attention_sink_scalars,
+        attention_per_dim_scale=self.attention_per_dim_scale,
+        self_attention_use_separate_qkv=self.self_attention_use_separate_qkv,
+        cross_attention_use_separate_kv=self.cross_attention_use_separate_kv,
+        self_attention_use_kv_cache_ringbuffer=self.temporal_transformer_self_attention_use_kv_cache_ringbuffer,
+        streaming_cross_attention_use_kv_cache_ringbuffer=self.temporal_transformer_cross_attention_use_kv_cache_ringbuffer,
+        param_dtype=self.param_dtype,
+        compute_dtype=self.compute_dtype,
+        name='transformer',
+    )
+
+    temporal_body_config = sl.Serial.Config(
+        [std_temporal_transformer],
+        name='temporal_body',
+    )
+
+    return depthformer.EncoderDecoder.Config(
+        name='depthformer',
+        conditioning_name='source',
+        streaming_encoder=True,
+        encoder=depthformer.Encoder.Config(
+            vocab_size=0,  # unused
+            embedding_dimension=encoder_spec.model_dims,
+            body=transformer.SLTransformer.Config(
+                model_dimension=encoder_spec.model_dims,
+                num_layers=1
+                if encoder_spec.use_repeat_layers
+                else encoder_spec.num_layers,
+                use_repeated=encoder_spec.use_repeat_layers,
+                num_repeats=encoder_spec.num_layers
+                if encoder_spec.use_repeat_layers
+                else 1,
+                ffn_dim=encoder_spec.hidden_dims,
+                num_heads=encoder_spec.num_heads,
+                units_per_head=encoder_spec.dim_per_head,
+                dropout_rate=encoder_spec.dropout_prob,
+                max_past_horizon=self.encoder_max_past_horizon,
+                max_future_horizon=0,
+                use_rope=self.use_rope,
+                ffn_gated=encoder_spec.ffn_use_gated_activation,
+                attention_zero_fully_masked=self.num_attention_sink_embeddings
+                + self.use_attention_sink_scalars
+                == 0,
+                use_cross_attention=False,
+                use_attention_sink_scalars=self.use_attention_sink_scalars,
+                cross_attention_source_name=None,
+                streaming_cross_attention_use_query_delay_buffer=False,
+                attention_per_dim_scale=self.attention_per_dim_scale,
+                self_attention_use_separate_qkv=self.self_attention_use_separate_qkv,
+                cross_attention_use_separate_kv=self.cross_attention_use_separate_kv,
+                param_dtype=self.param_dtype,
+                compute_dtype=self.compute_dtype,
+                name='transformer',
+            ),
+            embedding=encoder_embedding,
+            param_dtype=self.param_dtype,
+            compute_dtype=self.compute_dtype,
+        ),
+        decoder=depthformer.MultivariateDecoder.Config(
+            num_codebooks=self.target_tokens_config.rvq_truncation_level,
+            sos_id=0,
+            soft_cap_logits=30.0,
+            # Shared embedding between time-wise and depth-wise model.
+            embedder=sl.Serial.Config(
+                [
+                    # Embed
+                    # [self.num_classes, self.input_dims],
+                    sl.Embedding.Config(
+                        num_embeddings=self.target_tokens_config.vocab_size,
+                        dimension=decoder_temporal_spec.model_dims,
+                        param_dtype=self.param_dtype,
+                        compute_dtype=self.compute_dtype,
+                        name='embedding',
+                    ),
+                    # Manually implement Embedding.scale_sqrt_depth=True
+                    sl.Scale.Config(np.sqrt(decoder_temporal_spec.model_dims)),
+                ],
+                name='decoder_embedding',
+            ),
+            temporal_body=temporal_body_config,
+            depth_body=sl.Serial.Config(
+                [
+                    depth_input_adapter,
+                    transformer.SLTransformer.Config(
+                        model_dimension=decoder_depth_spec.model_dims,
+                        num_layers=1
+                        if decoder_depth_spec.use_repeat_layers
+                        else decoder_depth_spec.num_layers,
+                        use_repeated=decoder_depth_spec.use_repeat_layers,
+                        num_repeats=decoder_depth_spec.num_layers
+                        if decoder_depth_spec.use_repeat_layers
+                        else 1,
+                        ffn_dim=decoder_depth_spec.hidden_dims,
+                        num_heads=decoder_depth_spec.num_heads,
+                        units_per_head=decoder_depth_spec.dim_per_head,
+                        dropout_rate=decoder_depth_spec.dropout_prob,
+                        max_past_horizon=self.target_tokens_config.rvq_truncation_level,
+                        max_future_horizon=0,
+                        use_rope=self.use_rope,
+                        rope_positions_in_at_least_fp32=False,
+                        reductions_in_at_least_fp32=True,
+                        ffn_gated=decoder_depth_spec.ffn_use_gated_activation,
+                        attention_zero_fully_masked=True,
+                        use_cross_attention=False,
+                        cross_attention_source_name=None,
+                        streaming_cross_attention_use_query_delay_buffer=False,
+                        attention_per_dim_scale=self.attention_per_dim_scale,
+                        self_attention_use_separate_qkv=self.self_attention_use_separate_qkv,
+                        cross_attention_use_separate_kv=self.cross_attention_use_separate_kv,
+                        param_dtype=self.param_dtype,
+                        compute_dtype=self.compute_dtype,
+                        name='transformer',
+                    ),
+                    sl.LayerNormalization.Config(
+                        epsilon=1e-6,
+                        use_bias=True,
+                        use_scale=True,
+                        param_dtype=self.param_dtype,
+                        name='final_ln',
+                    ),
+                    sl.Dense.Config(
+                        self.target_tokens_config.vocab_size,
+                        param_dtype=self.param_dtype,
+                        compute_dtype=self.compute_dtype,
+                        name='to_logits',
+                    ),
+                ],
+                name='depth_body',
+            ),
+            num_reserved_tokens=self.target_tokens_config.num_extra_tokens,
+            codebook_size=self.target_tokens_config.codebook_size,
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Model registry – maps short CLI-friendly names to model classes.
 # ---------------------------------------------------------------------------
-MODEL_REGISTRY: dict[str, type[MagentaRT2ModelBase]] = {
-    'mrt2_base': MagentaRT2ModelBase,
-    'mrt2_small': MagentaRT2ModelSmall,
-}
+MODEL_REGISTRY: dict[str, type[MagentaRTMIDIBase | MagentaRTA2A]] = {
+    'mrt2_base': MagentaRTMIDIBase,
+    'mrt2_small': MagentaRTMIDISmall,
+    'mrt3_base': MagentaRTA2A,
+ }
 
 
 
-def get_model_class(name: str) -> type[MagentaRT2ModelBase]:
+def get_model_class(name: str) -> type[MagentaRTMIDIBase | MagentaRTA2A]:
   """Look up a model class by its short registry name."""
   if name not in MODEL_REGISTRY:
     available = ', '.join(sorted(MODEL_REGISTRY.keys()))

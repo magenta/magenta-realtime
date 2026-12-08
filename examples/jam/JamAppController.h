@@ -15,6 +15,7 @@
 #pragma once
 #import <Cocoa/Cocoa.h>
 #import <CoreMIDI/CoreMIDI.h>
+#import "MagentaBaseAppController.h"
 #include <magentart/realtime_runner.h>
 #include <atomic>
 #include "audio_level_processor.h"
@@ -46,8 +47,7 @@ struct JamSharedState {
     void noteOff(uint8_t note) { if (note < 128) midiNotes[note].store(false, std::memory_order_relaxed); }
 };
 
-@interface JamAppController : NSViewController
-@property (nonatomic, assign) RealtimeRunner* engine;
+@interface JamAppController : MagentaBaseAppController
 @property (nonatomic, assign) JamSharedState* sharedState;
 @property (nonatomic, assign) MIDIPortRef midiInputPort;
 @property (nonatomic, strong) NSMutableSet<NSNumber*>* connectedSources;
@@ -55,15 +55,6 @@ struct JamSharedState {
 @property (nonatomic, assign) std::atomic<float>* cfgNotesSliderValue;
 @property (nonatomic, assign) std::atomic<float>* gateDecaySeconds;
 
-- (void)notifyModelLoaded:(NSString*)modelName;
-- (void)sendStateUpdate:(NSDictionary*)state;
-- (void)restoreSavedParams;
-- (void)handleLoadModel;
-- (void)showReactSettings;
-- (void)sendPlayState:(BOOL)playing;
-// Param bridging — also used by settings window
-- (void)applyParamToEngine:(int)address value:(float)value;
-- (float)readParamFromEngine:(int)address;
 // Computer-keyboard-as-MIDI (toggled from settings window)
 - (void)setComputerKeyboardMidiEnabled:(BOOL)enabled;
 // MIDI source management bridging to UI

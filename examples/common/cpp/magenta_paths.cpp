@@ -84,7 +84,7 @@ std::vector<std::string> list_subdirs(const std::string& dir_path) {
 std::string get_magenta_home() {
     const char* env = std::getenv("MAGENTA_HOME");
     std::string base = (env && env[0] != '\0') ? env : (get_home_dir() + "/Documents/Magenta");
-    return base + "/magenta-rt-v2";
+    return base + "/magenta-rt-v3";
 }
 
 std::string get_banks_dir() {
@@ -101,6 +101,10 @@ std::string get_musiccoca_dir() {
 
 std::string get_spectrostream_dir() {
     return get_resources_dir() + "/spectrostream";
+}
+
+std::string get_spectrostream_encoder_path() {
+    return get_spectrostream_dir() + "/" + SPECTROSTREAM_ENCODER_NAME + ".mlxfn";
 }
 
 std::string get_models_dir() {

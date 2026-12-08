@@ -2,7 +2,7 @@
 # Copyright 2026 Google LLC
 
 # Build all MRT2 applications, plugins, and externals, sign them,
-# and package them into the 5 ZIP files required for web distribution.
+# and package them into the 6 ZIP files required for web distribution.
 #
 # Usage: ./examples/scripts/build-release.sh [output_directory] [--keychain-profile <profile>]
 
@@ -57,6 +57,20 @@ if [ ! -x "$CMAKE_CMD" ]; then
     exit 1
 fi
 
+# The apps announce releases.json's newest release (the first) to older
+# builds, so it has to be the version being packaged.
+RELEASES_JSON="$REPO_ROOT/examples/releases.json"
+# Zips go in a folder per version; releases.json sits at the root, where
+# kReleasesURL in examples/common/objc/MagentaUpdateChecker.mm points.
+RELEASE_ROOT="gs://magenta-rt-public/magenta-rt-apps"
+BUILD_VERSION=$(sed -n 's/^set(MAGENTART_VERSION "\(.*\)")$/\1/p' "$REPO_ROOT/CMakeLists.txt")
+RELEASES_VERSION=$(plutil -extract releases.0.version raw -o - "$RELEASES_JSON")
+if [ "$BUILD_VERSION" != "$RELEASES_VERSION" ]; then
+    echo "ERROR: MAGENTART_VERSION ($BUILD_VERSION) doesn't match the first release in examples/releases.json ($RELEASES_VERSION)."
+    echo "Add this release, with its notes, at the top of releases.json before packaging."
+    exit 1
+fi
+
 echo "================================================================================"
 echo "Building, Notarizing, and packaging MRT2 for web distribution..."
 echo "Build directory:  $BUILD_DIR"
@@ -85,7 +99,7 @@ else
     echo "--------------------------------------------------------------------------------"
     echo "No keychain profile provided. Running unnotarized build..."
     echo "--------------------------------------------------------------------------------"
-    bash "$SCRIPT_DIR/build-all.sh" 0
+    bash "$SCRIPT_DIR/build-all.sh" all
     echo "✓ Unnotarized build completed successfully!"
 fi
 echo ""
@@ -96,6 +110,7 @@ COLLIDER_APP="$APP_DIR/MRT2 - Collider.app"
 JAM_APP="$APP_DIR/MRT2 - Jam.app"
 STANDALONE_APP="$APP_DIR/MRT2.app"
 AU_APP="$APP_DIR/MRT2 (AU).app"
+HELLO_A2A_APP="$APP_DIR/MRT3 - Hello A2A.app"
 
 MAX_EXTERNAL="$HOME/Documents/Max 9/Library/mrt2~.mxo"
 PD_EXTERNAL="$HOME/Documents/Pd/externals/mrt2~"
@@ -134,13 +149,11 @@ echo "✓ Created MRT2 - Jam.zip"
 echo "Creating: MRT2 (Plugin & App).zip..."
 verify_exists "$STANDALONE_APP" "MRT2 Standalone App"
 verify_exists "$AU_APP" "MRT2 AU Host App"
-verify_exists "$REPO_ROOT/examples/mrt2/auv3/INSTALL.md" "AUv3 INSTALL.md"
 
 STAGE_PLUGIN_APP="$STAGE_DIR/plugin_app"
 mkdir -p "$STAGE_PLUGIN_APP"
 ditto "$STANDALONE_APP" "$STAGE_PLUGIN_APP/MRT2.app"
 ditto "$AU_APP" "$STAGE_PLUGIN_APP/MRT2 (AU).app"
-cp "$REPO_ROOT/examples/mrt2/auv3/INSTALL.md" "$STAGE_PLUGIN_APP/INSTALL.md"
 
 rm -f "$OUT_DIR/MRT2 (Plugin & App).zip"
 ditto -c -k "$STAGE_PLUGIN_APP" "$OUT_DIR/MRT2 (Plugin & App).zip"
@@ -151,14 +164,12 @@ echo "Creating: MRT2 Bundle.zip..."
 verify_exists "$JAM_APP" "MRT2 - Jam App"
 verify_exists "$COLLIDER_APP" "MRT2 - Collider App"
 verify_exists "$AU_APP" "MRT2 AU Host App"
-verify_exists "$REPO_ROOT/examples/mrt2/auv3/INSTALL.md" "AUv3 INSTALL.md"
 
 STAGE_BUNDLE="$STAGE_DIR/bundle"
 mkdir -p "$STAGE_BUNDLE/AudioUnit"
 ditto "$JAM_APP" "$STAGE_BUNDLE/MRT2 - Jam.app"
 ditto "$COLLIDER_APP" "$STAGE_BUNDLE/MRT2 - Collider.app"
 ditto "$AU_APP" "$STAGE_BUNDLE/AudioUnit/MRT2 (AU).app"
-cp "$REPO_ROOT/examples/mrt2/auv3/INSTALL.md" "$STAGE_BUNDLE/AudioUnit/INSTALL.md"
 
 rm -f "$OUT_DIR/MRT2 Bundle.zip"
 ditto -c -k "$STAGE_BUNDLE" "$OUT_DIR/MRT2 Bundle.zip"
@@ -201,13 +212,23 @@ rm -f "$OUT_DIR/CreativeCodeExternals.zip"
 ditto -c -k --keepParent "$STAGE_EXTERNALS" "$OUT_DIR/CreativeCodeExternals.zip"
 echo "✓ Created CreativeCodeExternals.zip"
 
+# --- 6. MRT3 - Hello A2A.zip ---
+echo "Creating: MRT3 - Hello A2A.zip..."
+verify_exists "$HELLO_A2A_APP" "MRT3 - Hello A2A App"
+rm -f "$OUT_DIR/MRT3 - Hello A2A.zip"
+ditto -c -k --keepParent "$HELLO_A2A_APP" "$OUT_DIR/MRT3 - Hello A2A.zip"
+echo "✓ Created MRT3 - Hello A2A.zip"
+
 # Clean up staging
 rm -rf "$STAGE_DIR"
 
 echo "================================================================================"
-echo "✓ All 5 ZIP packages successfully created in: $OUT_DIR"
+echo "✓ All 6 ZIP packages successfully created in: $OUT_DIR"
 ls -la "$OUT_DIR"/*.zip
 echo ""
 echo "Next step: Upload these ZIP files to Google Cloud Storage:"
-echo "  gcloud storage cp \"$OUT_DIR\"/*.zip gs://magenta-rt-public/magenta-rt-2/downloads"
+echo "  gcloud storage cp \"$OUT_DIR\"/*.zip $RELEASE_ROOT/$BUILD_VERSION/"
+echo ""
+echo "Then, once the ZIPs are up, tell existing installs about the release:"
+echo "  gcloud storage cp --cache-control=\"no-cache\" \"$RELEASES_JSON\" $RELEASE_ROOT/releases.json"
 echo "================================================================================"

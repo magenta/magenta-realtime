@@ -24,6 +24,8 @@ import jax.numpy as jnp
 import sequence_layers.jax as sl
 from sequence_layers.jax import utils
 
+from magenta_rt.config import DROPOUT_ALPHA_CONSTANT
+
 UNCONSTRAINED = jax.sharding.PartitionSpec.UNCONSTRAINED
 DimSharding = str | Sequence[str] | None | type(UNCONSTRAINED)
 Sharding = Sequence[DimSharding] | None
@@ -452,6 +454,162 @@ def _get_query_key_value_networks(
   return query_network, key_network, value_network
 
 
+class DistanceAwareDropout(sl.Dropout):
+  """Dropout where the drop rate increases with query-key distance.
+
+  Designed for local self-attention, where x has shape
+  [..., query_time, key_time]. At training time, applies stochastic
+  dropout with position-dependent keep probability. At eval time,
+  optionally applies deterministic soft weighting.
+
+  The keep probability for a query-key pair at distance d is:
+    keep_prob = 1.0 - max(0, max_rate - alpha^d)
+
+  where max_rate is the configured dropout rate and alpha controls how
+  quickly the drop probability increases with distance.
+  """
+
+  @dataclasses.dataclass(frozen=True)
+  class Config(sl.Dropout.Config):
+    """Configuration for DistanceAwareDropout.
+
+    Attributes:
+      rate: Maximum dropout rate, approached at large distances.
+      alpha: Per-frame exponential decay base in (0, 1). The dropout rate at
+        distance d is `rate - alpha^d`. Values close to 1 mean the dropout rate
+        increases slowly with distance; values close to 0 mean it increases
+        quickly (nearly full dropout even at short distances).
+      eval_weighting: Whether to apply deterministic soft weighting at eval.
+        Defaults to True.
+      eval_renormalize: Whether to renormalize after soft weighting so that
+        attention weights still sum to 1. Defaults to False.
+    """
+
+    alpha: float = 0.9
+    eval_weighting: bool = True
+    eval_renormalize: bool = False
+
+    def make(self) -> 'DistanceAwareDropout':
+      return DistanceAwareDropout(self, name=self.name)
+
+  config: Config
+
+  @sl.check_layer
+  def layer(
+      self,
+      x: sl.Sequence,
+      *,
+      training: bool,
+      constants: sl.Constants | None = None,
+  ) -> sl.Sequence:
+    del x, training, constants
+    raise NotImplementedError(
+        'DistanceAwareDropout operates on attention probability tensors via'
+        ' apply_dropout() and cannot be used as a standalone SequenceLayer.'
+    )
+
+  @sl.check_step
+  def step(
+      self,
+      x: sl.Sequence,
+      state: sl.State,
+      *,
+      training: bool,
+      constants: sl.Constants | None = None,
+  ) -> tuple[sl.Sequence, sl.State]:
+    del x, state, training, constants
+    raise NotImplementedError(
+        'DistanceAwareDropout operates on attention probability tensors via'
+        ' apply_dropout() and cannot be used as a standalone SequenceLayer.'
+    )
+
+  def _compute_keep_prob(
+      self, q_dim: int, k_dim: int, alpha: float | jax.Array
+  ) -> jax.Array:
+    """Computes position-dependent keep probabilities.
+
+    Args:
+      q_dim: Number of query positions.
+      k_dim: Number of key positions.
+      alpha: Per-frame exponential decay base (float or scalar array).
+
+    Returns:
+      A [q_dim, k_dim] array of keep probabilities.
+    """
+    kq_delta = k_dim - q_dim
+    q_pos = jnp.arange(q_dim)[:, None]
+    k_pos = jnp.arange(k_dim)[None, :]
+    distance = jnp.abs(q_pos - (k_pos - kq_delta))
+    rate = self.config.rate - jnp.pow(alpha, distance)
+    return 1.0 - jnp.maximum(0.0, rate)
+
+  def apply_dropout(
+      self,
+      x: jax.Array,
+      training: bool,
+      constants: sl.Constants | None = None,
+  ) -> jax.Array:
+    """Applies distance-aware dropout to attention probabilities.
+
+    Args:
+      x: Attention probabilities with shape [..., query_time, key_time].
+      training: Whether we are in training mode.
+      constants: Optional layer constants. If it contains
+        `DROPOUT_ALPHA_CONSTANT`, that per-frame alpha (a scalar, or a [B]
+        array with one value per batch row, e.g. repeated by CFG) is used
+        instead of the configured alpha.
+
+    Returns:
+      The dropout-modified attention probabilities.
+    """
+    if self.config.rate == 0.0:
+      return x
+
+    if self.config.rate == 1.0 and training:
+      return jnp.zeros_like(x)
+
+    alpha = self.config.alpha
+    runtime_alpha = (constants or {}).get(DROPOUT_ALPHA_CONSTANT)
+    if runtime_alpha is not None:
+      alpha = jnp.asarray(runtime_alpha).astype(jnp.float32)
+      if alpha.ndim > 1 or alpha.size not in (1, x.shape[0]):
+        raise ValueError(
+            f'{DROPOUT_ALPHA_CONSTANT} must be a scalar or have shape'
+            f' [1] or [{x.shape[0]}] (batch), got {alpha.shape}.'
+        )
+      if alpha.ndim == 1:
+        # [B] -> [B, 1, ..., 1] so it broadcasts over the leading batch axis.
+        alpha = alpha.reshape((-1,) + (1,) * (x.ndim - 1))
+    if alpha is None:
+      raise ValueError('alpha must be specified for DistanceAwareDropout.')
+
+    if x.ndim < 2:
+      raise ValueError(
+          'Expected attention probabilities with at least 2 dimensions, got'
+          f' shape {x.shape}.'
+      )
+
+    keep_prob = self._compute_keep_prob(x.shape[-2], x.shape[-1], alpha)
+
+    if not training:
+      if self.config.eval_weighting:
+        weighted = x * keep_prob
+        if self.config.eval_renormalize:
+          weighted = weighted / (weighted.sum(axis=-1, keepdims=True) + 1e-12)
+        return weighted
+      return x
+
+    # Training: stochastic dropout with position-dependent keep probability.
+    rng = self.make_rng(self.config.rng_collection)
+    broadcast_shape = list(x.shape)
+    for dim in self.config.broadcast_dims:
+      broadcast_shape[dim] = 1
+    dropout_mask = jax.random.uniform(rng, shape=broadcast_shape, dtype=x.dtype)
+    dropout_mask = jnp.floor(keep_prob + dropout_mask) / keep_prob
+    dropout_mask = jnp.broadcast_to(dropout_mask, x.shape)
+    return x * dropout_mask
+
+
 @dataclasses.dataclass(frozen=True)
 class SLSelfAttention(sl.SequenceLayerConfig):
   """A residual self-attention layer."""
@@ -531,6 +689,11 @@ class SLSelfAttention(sl.SequenceLayerConfig):
   # If defined, the dropout rate to use for self-attention probabilities.
   # Otherwise, dropout_rate is used.
   attention_dropout_rate: float | None = None
+  # Per-frame exponential decay base for distance-aware attention dropout.
+  # Controls how quickly dropout rate increases with query-key distance:
+  # drop_rate(d) = rate - alpha^d. Values close to 1 = slow increase,
+  # close to 0 = fast increase. If None, standard dropout is used.
+  distance_aware_dropout_alpha: float | None = None
   # An optional name for the layer.
   name: str | None = 'self_attention'
 
@@ -582,6 +745,14 @@ class SLSelfAttention(sl.SequenceLayerConfig):
 
     if self.use_local_attention:
       block_size = max(1, self.max_past_horizon, self.max_future_horizon)
+      dropout_config = None
+      if self.distance_aware_dropout_alpha is not None:
+        dropout_config = DistanceAwareDropout.Config(
+            rate=attention_dropout_rate,
+            alpha=self.distance_aware_dropout_alpha,
+            broadcast_dims=(2,) if self.broadcast_dropout_across_time else (),
+            name='attention_probabilities_dropout',
+        )
       self_attention = sl.LocalDotProductSelfAttention.Config(
           units_per_head=self.units_per_head,
           num_heads=self.num_heads,
@@ -595,6 +766,7 @@ class SLSelfAttention(sl.SequenceLayerConfig):
           attention_logits_soft_cap=self.logits_soft_cap,
           per_dim_scale=self.per_dim_scale,
           attention_probabilities_dropout_rate=attention_dropout_rate,
+          experimental_attention_probabilities_dropout_config=dropout_config,
           broadcast_dropout_across_queries=self.broadcast_dropout_across_time,
           input_projection=input_projection,
           zero_fully_masked=self.zero_fully_masked,
@@ -1051,6 +1223,11 @@ class SLTransformer(sl.SerialCombinatorMixin, sl.Emitting):
     # If defined, the dropout rate to use for self-attention probabilities.
     # Otherwise, dropout_rate is used.
     self_attention_dropout_rate: float | None = None
+    # Per-frame exponential decay base for distance-aware attention dropout.
+    # Controls how quickly dropout rate increases with query-key distance:
+    # drop_rate(d) = rate - alpha^d. Values close to 1 = slow increase,
+    # close to 0 = fast increase. If None, standard dropout is used.
+    distance_aware_dropout_alpha: float | None = None
     # Attention related.
     attention_use_bias: bool = False
     attention_per_dim_scale: bool = True
@@ -1157,6 +1334,7 @@ class SLTransformer(sl.SerialCombinatorMixin, sl.Emitting):
                   use_local_attention=self.config.use_local_attention,
                   dropout_rate=self.config.dropout_rate,
                   attention_dropout_rate=self.config.self_attention_dropout_rate,
+                  distance_aware_dropout_alpha=self.config.distance_aware_dropout_alpha,
                   broadcast_dropout_across_time=self.config.broadcast_dropout_across_time,
                   sharding=self.config.sharding_config,
                   compute_dtype=self.config.compute_dtype,

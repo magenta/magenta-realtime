@@ -1,0 +1,39 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  justify-content: center;
+
+  &.vertical {
+    flex-direction: row;
+  }
+}
+
+.track {
+  height: 4px;
+  width: 100%;
+  background-color: rgba(128, 128, 128, 0.25);
+  border-radius: var(--meter-radius, 0);
+  overflow: hidden;
+  position: relative;
+
+  &.vertical {
+    width: 4px;
+    height: 100%;
+  }
+}
+
+.bar {
+  height: 100%;
+  width: 0%;
+  border-radius: var(--meter-radius, 0);
+  transition: none;
+
+  &.vertical {
+    width: 100%;
+    height: 0%;
+    position: absolute;
+    bottom: 0;
+  }
+}
+

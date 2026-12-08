@@ -30,7 +30,7 @@ import safetensors.flax as safetensors_flax
 import flax.traverse_util as flaxtu
 
 import sequence_layers.mlx as sl
-from sequence_layers.mlx import weight_converter
+from sequence_layers.converters import jax_to_mlx as weight_converter
 
 
 def _load_jax_params(path):
@@ -154,10 +154,8 @@ def _load_spectrostream_decoder(mlx_decoder, jax_params):
   def _load_decoder_block(mlx_residual, jax_block):
     """Load a standard decoder block (ConvTranspose + Conv2D + optional shortcut).
 
-    body: Serial([Serial([Elu, Conv2DTranspose]), Serial([Elu, Conv2D])])
+    layers: [Serial([Elu, Conv2DTranspose]), Serial([Elu, Conv2D])]
     """
-    body = mlx_residual.body
-
     # Find conv transpose key (conv2dtranspose_*)
     transpose_key = None
     conv_key = None
@@ -173,17 +171,17 @@ def _load_spectrostream_decoder(mlx_decoder, jax_params):
     assert transpose_key is not None, f'No transpose conv in block: {list(jax_block.keys())}'
     assert conv_key is not None, f'No conv2d in block: {list(jax_block.keys())}'
 
-    # body.layers[0] = Serial([Elu, Conv2DTranspose]) or Serial([Elu, Conv2D, ...])
-    conv_t = body.layers[0].layers[-1]  # Last layer in first sub-serial
+    # layers[0] = Serial([Elu, Conv2DTranspose]) or Serial([Elu, Conv2D, ...])
+    conv_t = mlx_residual.layers[0].layers[-1]  # Last layer in first sub-serial
     _load_conv2d_transpose(conv_t, _get_jax_conv(jax_block, transpose_key))
 
-    # body.layers[1] = Serial([Elu, Conv2D])
-    conv = body.layers[1].layers[-1]
+    # layers[1] = Serial([Elu, Conv2D])
+    conv = mlx_residual.layers[1].layers[-1]
     _load_conv2d(conv, _get_jax_conv(jax_block, conv_key))
 
     # Shortcut conv1x1 (if present)
     if shortcut_key is not None:
-      sc = mlx_residual.shortcut
+      sc = mlx_residual.shortcut_layer
       jax_sc = jax_block[shortcut_key]
       # Find the conv1x1 key inside shortcut
       sc_conv_key = None
@@ -192,7 +190,7 @@ def _load_spectrostream_decoder(mlx_decoder, jax_params):
           sc_conv_key = k
           break
       assert sc_conv_key is not None, f'No conv1x1 in shortcut: {list(jax_sc.keys())}'
-      # shortcut is typically Serial([Serial([Conv2D]), Upsample2D])
+      # shortcut_layer is typically Serial([Serial([Conv2D]), Upsample2D])
       sc_conv = sc.layers[0].layers[0]
       _load_conv2d(sc_conv, _get_jax_conv(jax_sc, sc_conv_key))
 
@@ -201,12 +199,12 @@ def _load_spectrostream_decoder(mlx_decoder, jax_params):
     jax_input = jax_params['input_layer']
     res_input = mlx_decoder.layers[1]  # Residual
 
-    # body: Serial([Serial([Conv2D])])  — conv1x1_first
-    body_conv = res_input.body.layers[0].layers[0]
+    # layers: [Serial([Conv2D])]  — conv1x1_first
+    body_conv = res_input.layers[0].layers[0]
     _load_conv2d(body_conv, _get_jax_conv(jax_input, 'conv1x1_first'))
 
-    # shortcut: Serial([Serial([Conv2D]), Elu, Serial([Conv2D])])
-    sc = res_input.shortcut
+    # shortcut_layer: Serial([Serial([Conv2D]), Elu, Serial([Conv2D])])
+    sc = res_input.shortcut_layer
     # First conv: conv1x1_b1
     sc_conv1 = sc.layers[0].layers[0]
     _load_conv2d(sc_conv1, _get_jax_conv(jax_input['shortcut_layer'], 'conv1x1_b1'))
@@ -219,12 +217,12 @@ def _load_spectrostream_decoder(mlx_decoder, jax_params):
     jax_ru = jax_params['input_layers_residual_unit']
     res_ru = mlx_decoder.layers[3]  # Residual
 
-    # body: Serial([Serial([Elu, Conv2D]), Serial([Elu, Conv2D])])
+    # layers: [Serial([Elu, Conv2D]), Serial([Elu, Conv2D])]
     # First conv: conv2d_3x3_a
-    conv_a = res_ru.body.layers[0].layers[-1]
+    conv_a = res_ru.layers[0].layers[-1]
     _load_conv2d(conv_a, _get_jax_conv(jax_ru, 'conv2d_3x3_a'))
     # Second conv: conv2d_3x3
-    conv_b = res_ru.body.layers[1].layers[-1]
+    conv_b = res_ru.layers[1].layers[-1]
     _load_conv2d(conv_b, _get_jax_conv(jax_ru, 'conv2d_3x3'))
 
   # === Load decoder_0 ===
@@ -232,9 +230,9 @@ def _load_spectrostream_decoder(mlx_decoder, jax_params):
     _load_decoder_block(mlx_decoder.layers[4], jax_params['decoder_0'])
 
   # === Load decoder_1 through decoder_6 + output_layer ===
-  # These are inside ParallelChannels.child (a Serial with 7 layers)
+  # These are inside ParallelChannels.child_layer (a Serial with 7 layers)
   pc = mlx_decoder.layers[5]  # ParallelChannels
-  pc_child = pc.child  # Serial with child decoder blocks
+  pc_child = pc.child_layer  # Serial with child decoder blocks
 
   for i in range(6):
     jax_key = f'decoder_{i + 1}'
@@ -263,8 +261,6 @@ def _load_spectrostream_encoder(mlx_encoder, jax_params):
 
   def _load_encoder_block(mlx_residual, jax_block, name):
     """Load a standard encoder block (Conv2D + Conv2D + optional shortcut)."""
-    body = mlx_residual.body
-
     conv_3x3_key = None
     conv_a_key = None
     shortcut_key = None
@@ -279,14 +275,14 @@ def _load_spectrostream_encoder(mlx_encoder, jax_params):
     assert conv_3x3_key is not None, f'No conv2d_3x3 in block: {list(jax_block.keys())}'
     assert conv_a_key is not None, f'No conv_a in block: {list(jax_block.keys())}'
 
-    conv_3x3 = body.layers[0].layers[-1]
+    conv_3x3 = mlx_residual.layers[0].layers[-1]
     _load_conv2d(conv_3x3, _get_jax_conv(jax_block, conv_3x3_key))
 
-    conv_a = body.layers[1].layers[-1]
+    conv_a = mlx_residual.layers[1].layers[-1]
     _load_conv2d(conv_a, _get_jax_conv(jax_block, conv_a_key))
 
     if shortcut_key is not None:
-      sc = mlx_residual.shortcut
+      sc = mlx_residual.shortcut_layer
       jax_sc = jax_block[shortcut_key]
       sc_conv_key = None
       for k in jax_sc:
@@ -313,14 +309,14 @@ def _load_spectrostream_encoder(mlx_encoder, jax_params):
     found = []
     if type(module).__name__ == type_name:
       found.append(module)
-    elif type_name == 'Conv2D' and type(module).__name__ == 'DeferredConv2D':
-      found.append(module)
 
     if hasattr(module, 'layers'):
       for l in module.layers:
         found.extend(find_modules(l, type_name))
-    elif hasattr(module, 'child'):
-      found.extend(find_modules(module.child, type_name))
+    if hasattr(module, 'shortcut_layer'):
+      found.extend(find_modules(module.shortcut_layer, type_name))
+    if hasattr(module, 'child_layer'):
+      found.extend(find_modules(module.child_layer, type_name))
 
     return found
 
@@ -340,11 +336,11 @@ def _load_spectrostream_encoder(mlx_encoder, jax_params):
     jax_out = jax_params['output_convs']
     if len(residuals) >= 9:
       out_res = residuals[8]
-      convs = find_modules(out_res.body, 'Conv2D')
+      convs = [m for l in out_res.layers for m in find_modules(l, 'Conv2D')]
       if convs:
         _load_conv2d(convs[0], _get_jax_conv(jax_out, 'conv1x1_last'))
 
-      sc_convs = find_modules(out_res.shortcut, 'Conv2D')
+      sc_convs = find_modules(out_res.shortcut_layer, 'Conv2D')
       if len(sc_convs) >= 2:
         _load_conv2d(sc_convs[0], _get_jax_conv(jax_out['shortcut_layer'], 'conv1x1_b1'))
         _load_conv2d(sc_convs[1], _get_jax_conv(jax_out['shortcut_layer'], 'conv1x1_b2'))
@@ -358,6 +354,7 @@ def _load_spectrostream_encoder(mlx_encoder, jax_params):
 
 def load_spectrostream_weights(
     spectrostream, checkpoint_path, *, soundstream_params=None,
+    encoder_path=None,
 ):
   """Load SpectroStream weights (quantizer + decoder + encoder) into an MLX model.
 
@@ -371,6 +368,8 @@ def load_spectrostream_weights(
       ``_load_jax_params(checkpoint_path)['params']['soundstream']``). Pass this
       to avoid re-reading a large checkpoint when the caller has already loaded
       it.
+    encoder_path: Optional explicit path to the encoder safetensors. If given,
+      the file is required and a missing file raises ``FileNotFoundError``.
 
   Returns:
     The number of SpectroStream parameters loaded.
@@ -400,9 +399,9 @@ def load_spectrostream_weights(
       mx.ones((1, 1), dtype=mx.bool_),
   )
   _dummy_state = mlx_ss_dec.get_initial_state(
-      1, sl.ChannelSpec(shape=[256], dtype=mx.float32)
+      1, sl.ChannelSpec(shape=[256], dtype=mx.float32), training=False
   )
-  mlx_ss_dec.step(_dummy_x, _dummy_state)
+  mlx_ss_dec.step(_dummy_x, _dummy_state, training=False)
   params_before_dec = _collect_all_params(mlx_ss_dec)
 
   _load_spectrostream_decoder(mlx_ss_dec, jax_ss_dec)
@@ -414,7 +413,10 @@ def load_spectrostream_weights(
         print(f"  NOT UPDATED: {'.'.join(k)}")
 
   # SpectroStream encoder (conv layers)
-  encoder_path = os.path.join(os.path.dirname(checkpoint_path), 'encoder.safetensors')
+  if encoder_path is None:
+    encoder_path = os.path.join(os.path.dirname(checkpoint_path), 'encoder.safetensors')
+  elif not os.path.exists(encoder_path):
+    raise FileNotFoundError(f'Encoder weights not found at {encoder_path}')
   if os.path.exists(encoder_path):
     print('  Loading SpectroStream encoder...')
     # Materialize all deferred conv layers by running a dummy step for encoder.
@@ -424,7 +426,7 @@ def load_spectrostream_weights(
         mx.zeros((1, 2, num_bins, num_channels), dtype=mx.float32),
         mx.ones((1, 2), dtype=mx.bool_),
     )
-    spectrostream.encoder.layer(_dummy_enc_x)
+    spectrostream.encoder.layer(_dummy_enc_x, training=False)
     params_before_enc = _collect_all_params(spectrostream.encoder)
 
     enc_params = _load_jax_params(encoder_path)

@@ -120,7 +120,7 @@ void MRT2UGen_Ctor(MRT2UGen* unit) {
     }
 
     @autoreleasepool {
-        // Auto-load assets and default model from ~/Documents/Magenta/magenta-rt-v2/.
+        // Auto-load assets and default model from ~/Documents/Magenta/magenta-rt-v3/.
         // Users can override via /u_cmd messages (assets, model) from sclang.
         std::string default_assets = magentart::paths::get_resources_dir();
         Print("MRT2: loading assets from %s\n", default_assets.c_str());

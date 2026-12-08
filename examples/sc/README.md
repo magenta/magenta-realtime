@@ -70,7 +70,7 @@ In SuperCollider:
     ```supercollider
     ~mrt = MRT2.new(s);
     // Assets and default model (mrt2_base) auto-load from
-    // ~/Documents/Magenta/magenta-rt-v2/. Override with:
+    // ~/Documents/Magenta/magenta-rt-v3/. Override with:
     //   ~mrt.assets("/custom/path/resources");
     //   ~mrt.model("/custom/path/model.mlxfn");
     ~mrt.prompt(0, "piano", 1.0);

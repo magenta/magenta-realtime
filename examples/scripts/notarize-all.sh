@@ -87,11 +87,12 @@ notarize_manual_bundle() {
     echo "✓ Finished notarizing $label. Output: $zip_path"
 }
 
-# 1. Notarize the 4 App Bundles via CMake targets
+# 1. Notarize the 5 App Bundles via CMake targets
 notarize_cmake_target "notarize_mrt2_standalone" "Standalone"
 notarize_cmake_target "notarize_mrt2_au" "AUv3"
 notarize_cmake_target "notarize_mrt2_jam" "Jam App"
 notarize_cmake_target "notarize_mrt2_collider" "Collider App"
+notarize_cmake_target "notarize_mrt3_hello_a2a" "MRT3 - Hello A2A App"
 
 # 2. Notarize the 3 Audio Externals manually
 notarize_manual_bundle "$HOME/Documents/Max 9/Library/mrt2~.mxo" "MRT2_Max.zip" "Max MSP External" "true" "deploy_mrt2_max"

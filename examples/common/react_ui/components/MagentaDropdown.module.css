@@ -1,0 +1,132 @@
+/* Sizes are em, relative to --dropdown-font-size (default 12px, the theme's
+   button size), so a parent can scale the whole dropdown with one variable.
+   The menu renders outside the container, so the component copies the
+   resolved size onto it when it opens. */
+.container {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  font-size: var(--dropdown-font-size, 12px);
+}
+
+/* Dimmed with a translucent colour, not opacity, so anything a caller puts
+   inside stays at full strength. Positioned so callers can place things
+   against it without moving the label. */
+.prefix {
+  position: relative;
+  flex-shrink: 0;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: color-mix(in srgb, currentColor 70%, transparent);
+  margin-right: 0.5em;
+  user-select: none;
+
+  &::after {
+    content: ':';
+  }
+}
+
+/* Overrides the theme's fixed button font-size and padding, and MUI's
+   min-width so the trigger can shrink to fit the container's width. */
+.container .button {
+  min-width: 0;
+  font-size: inherit;
+  padding: 0.5em 1.333em;
+}
+
+/* Prefix on its own line; the label and chevron stay together below it. */
+.container .stacked {
+  flex-direction: column;
+  align-items: flex-start;
+  border-radius: 0.667em;
+
+  & .prefix {
+    margin-right: 0;
+
+    &::after {
+      content: none;
+    }
+  }
+
+  & .value {
+    max-width: 100%;
+  }
+}
+
+.value {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* Long labels end in an ellipsis; the chevron (or custom end icon) never
+   shrinks, so it stays visible however narrow the button gets. */
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* MUI's endIcon spacing, which this replaces. */
+.endIcon {
+  display: flex;
+  flex-shrink: 0;
+  margin-left: var(--dropdown-icon-gap, 8px);
+  margin-right: -4px;
+}
+
+/* Scales the chevron with the button. */
+.endIcon > .chevronIcon {
+  font-size: inherit;
+  width: 1.333em;
+  height: 1.333em;
+  opacity: 0.6;
+}
+
+.button :global(.MuiButton-startIcon) {
+  flex-shrink: 0;
+  margin-left: 0;
+  margin-right: 0.5em;
+}
+
+.menu {
+  & :global(.MuiPaper-root) {
+    background: #2e2e2e;
+    border: none;
+    border-radius: 0.667em;
+    color: #f3f4f6;
+    min-width: 20em;
+  }
+
+  & :global(.MuiList-root) {
+    padding: 0;
+  }
+
+  & :global(.MuiMenuItem-root) {
+    font-size: 1.083em;
+    font-family: inherit;
+    height: 3.462em;
+
+    &.Mui-selected {
+      background-color: rgba(255, 255, 255, 0.15);
+
+      &:hover {
+        background-color: rgba(255, 255, 255, 0.25);
+      }
+
+      &:has(.MuiIconButton-root:hover):hover {
+        background-color: rgba(255, 255, 255, 0.15);
+      }
+    }
+
+    &:hover {
+      background-color: rgba(255, 255, 255, 0.08);
+    }
+
+    &:has(.MuiIconButton-root:hover):hover {
+      background-color: transparent;
+    }
+  }
+}

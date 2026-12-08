@@ -16,17 +16,9 @@
 
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
-import { ThemeProvider } from '@mui/material/styles';
-import { magentaTheme } from '@magenta-rt/common';
+import {ThemeProvider} from '@mui/material/styles';
+import {magentaTheme} from '@magenta-rt/common';
 import './index.css';
-
-window.onerror = function(msg, url, lineNo, columnNo, error) {
-  const el = document.createElement('div');
-  el.style.cssText = 'color:red; background:black; position:fixed; top:0; left:0; width:100vw; height:100vh; z-index:99999; font-family:monospace; padding:20px; word-wrap:break-word;';
-  el.innerText = "JS CRASH: " + msg + "\n" + url + ":" + lineNo + ":" + columnNo + "\n\n" + (error && error.stack ? error.stack : "");
-  document.body.appendChild(el);
-  return false;
-};
 
 import App from './App.tsx';
 
