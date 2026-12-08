@@ -18,9 +18,18 @@ set_source_files_properties(${APP_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION "Reso
 
 add_executable(mrt2_au MACOSX_BUNDLE
     MagentaRT_AudioUnit.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../standalone/MagentaRTAppController.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../../common/cpp/magenta_paths.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaBaseWebView.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaDevServerProbe.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaWebHostController.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaAudioFile.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaBaseAppController.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaModelManager.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaModelDownloader.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaUpdateChecker.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaOnboarding.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc/MagentaSettings.mm
     ${APP_ICON}
 )
 
@@ -29,6 +38,7 @@ target_link_options(mrt2_au PRIVATE -e _NSExtensionMain)
 
 target_include_directories(mrt2_au PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../standalone
     ${CMAKE_CURRENT_SOURCE_DIR}/../../common/cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../common/objc
 )
@@ -40,6 +50,7 @@ target_link_libraries(mrt2_au PRIVATE
     "-framework AudioToolbox"
     "-framework AVFoundation"
     "-framework CoreAudioKit"
+    "-framework CoreMIDI"
     "-framework WebKit"
     "-framework UniformTypeIdentifiers"
 )
@@ -81,7 +92,7 @@ add_dependencies(mrt2_au_app mrt2_au)
 add_dependencies(mrt2_au_app build_mrt2_ui)
 
 set(RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources")
-set(EXTERNAL_RESOURCE_DIR "$ENV{HOME}/Documents/Magenta/magenta-rt-v2/resources")
+set(EXTERNAL_RESOURCE_DIR "$ENV{HOME}/Documents/Magenta/magenta-rt-v3/resources")
 set(ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/Entitlements.plist")
 
 add_custom_target(deploy_mrt2_au ALL
@@ -101,12 +112,15 @@ add_custom_target(deploy_mrt2_au ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory
         "$<TARGET_BUNDLE_DIR:mrt2_au_app>/Contents/PlugIns/MRT2_AU.appex/Contents/Resources/ui"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/../react_ui/dist"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../ui/dist"
         "$<TARGET_BUNDLE_DIR:mrt2_au_app>/Contents/PlugIns/MRT2_AU.appex/Contents/Resources/ui"
     # Copy mlx.metallib next to the AU binary (MLX runtime resolution: colocated search)
     COMMAND ${CMAKE_COMMAND} -E copy
         "${mlx_BINARY_DIR}/mlx/backend/metal/kernels/mlx.metallib"
         "$<TARGET_BUNDLE_DIR:mrt2_au_app>/Contents/PlugIns/MRT2_AU.appex/Contents/MacOS/mlx.metallib"
+    COMMAND sh "${CMAKE_SOURCE_DIR}/examples/scripts/stamp-version.sh"
+        "$<TARGET_BUNDLE_DIR:mrt2_au_app>/Contents/Info.plist"
+        "$<TARGET_BUNDLE_DIR:mrt2_au_app>/Contents/PlugIns/MRT2_AU.appex/Contents/Info.plist"
     COMMAND codesign ${CODESIGN_FLAGS}
         "$<TARGET_BUNDLE_DIR:mrt2_au_app>/Contents/PlugIns/MRT2_AU.appex/Contents/MacOS/mlx.metallib"
     # Code sign
@@ -134,5 +148,8 @@ magentart_add_notarize_target(notarize_mrt2_au
     APP "$ENV{HOME}/Applications/MRT2 (AU).app"
     DEPENDS deploy_mrt2_au
     ZIP_NAME "MRT2_AU.zip"
-    EXTRA_FILES "${CMAKE_CURRENT_SOURCE_DIR}/INSTALL.md"
 )
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/legacy/CMakeLists.txt")
+    add_subdirectory(legacy)
+endif()

@@ -25,7 +25,7 @@ You'll need:
 ```bash
 ./build/examples/hello_mrt2/hello_mrt2 \
     path/to/model.mlxfn \
-    ~/Documents/Magenta/magenta-rt-v2/resources \
+    ~/Documents/Magenta/magenta-rt-v3/resources \
     100 \       # optional: frames to generate (default 100 ≈ 4.0 seconds)
     --subfolder musiccoca \ # optional: model subfolder under resources (default: musiccoca)
     --prompt "ambient pads with sub bass" \ # optional: prompt text

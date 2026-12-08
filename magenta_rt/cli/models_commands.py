@@ -24,7 +24,7 @@ Commands:
              an interactive prompt allows selection from available models.
 
 Default Storage Location:
-  All assets are downloaded to `~/Documents/Magenta/magenta-rt-v2/` by default.
+  All assets are downloaded to `~/Documents/Magenta/magenta-rt-v3/` by default.
   - `mrt models init` saves files into the `resources/` subdirectory.
   - `mrt models download` saves files into the `models/` subdirectory.
   - `mrt checkpoints download` saves files into the `checkpoints/` subdirectory.
@@ -49,12 +49,12 @@ _DEFAULT_SOURCE = os.environ.get('MAGENTA_RT_DOWNLOAD_SOURCE', 'hf')
 _HF_TOKEN = os.environ.get('HF_TOKEN', None)
 
 # GCS settings
-_GCP_PROJECT = "brain-magenta"
 _GCS_BUCKET = "magenta-rt-public"
 _GCS_CHECKPOINTS_PREFIX = "magenta-rt-2"
 
-# HuggingFace settings
+# HuggingFace settings. Pin each revision to a model release tag.
 _HF_REPO_NAME = 'google/magenta-realtime-2'
+_HF_REVISION = 'mrt2-2.1.0'
 
 # Resources synced by `mrt models init`.
 # Paths are the same in both GCS (under _GCS_CHECKPOINTS_PREFIX) and HF repo.
@@ -73,6 +73,27 @@ _GCS_CHECKPOINTS_DL_PREFIX = f"{_GCS_CHECKPOINTS_PREFIX}/{_CHECKPOINTS_SUBDIR}"
 
 # Default local root for all downloaded assets.
 _DEFAULT_DOWNLOAD_PATH = paths.magenta_home()
+
+
+def _apply_a2a_config():
+    """Apply A2A specific configuration overrides."""
+    global _GCS_BUCKET, _GCS_CHECKPOINTS_PREFIX
+    global _GCS_MODELS_PREFIX, _GCS_CHECKPOINTS_DL_PREFIX
+    global _HF_REPO_NAME, _HF_REVISION
+
+    _GCS_BUCKET = "magenta-rt-public"
+    _GCS_CHECKPOINTS_PREFIX = "magenta-rt-3"
+
+    _GCS_MODELS_PREFIX = f"{_GCS_CHECKPOINTS_PREFIX}/{_MODELS_SUBDIR}"
+    _GCS_CHECKPOINTS_DL_PREFIX = f"{_GCS_CHECKPOINTS_PREFIX}/{_CHECKPOINTS_SUBDIR}"
+
+    _HF_REPO_NAME = 'google/magenta-realtime-3'
+    _HF_REVISION = 'mrt3-3.0.0'
+
+
+def _hf_path(repo_path: str) -> str:
+    """HfFileSystem path of `repo_path` at the configured revision."""
+    return f"{_HF_REPO_NAME}@{_HF_REVISION}/{repo_path}"
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +133,6 @@ def _download_gcs(gcs_uri: str, local_path: Path) -> None:
     if prefix and not prefix.endswith("/"):
         prefix += "/"
 
-    local_path.mkdir(parents=True, exist_ok=True)
     client = _get_storage_client()
 
     try:
@@ -141,14 +161,19 @@ def _download_gcs(gcs_uri: str, local_path: Path) -> None:
             blob.download_to_filename(str(temp_file))
             temp_file.replace(local_file)
 
-        if not downloaded_any:
-            click.echo("  No files found to download.")
-
     except Exception as e:
         click.echo(
             click.style("Error: ", fg="red", bold=True)
             + f"Failed to download from GCS: {e}\n"
-            "Check your credentials, bucket permissions, and network connection.",
+            "Check the bucket path and your network connection.",
+            err=True,
+        )
+        sys.exit(1)
+
+    if not downloaded_any:
+        click.echo(
+            click.style("Error: ", fg="red", bold=True)
+            + f"No files found under {gcs_uri}.",
             err=True,
         )
         sys.exit(1)
@@ -196,7 +221,7 @@ def _download_hf(repo_path: str, local_path: Path) -> None:
     Args:
         repo_path: Path within the HF repo (e.g. "resources/musiccoca").
         local_path: Local destination that should mirror repo_path
-            (e.g. ~/Documents/Magenta/magenta-rt-v2/resources/musiccoca).
+            (e.g. ~/Documents/Magenta/magenta-rt-v3/resources/musiccoca).
     """
     import huggingface_hub  # noqa: E402
 
@@ -214,16 +239,15 @@ def _download_hf(repo_path: str, local_path: Path) -> None:
     try:
         # List all files under the repo path
         fs = huggingface_hub.HfFileSystem(token=_HF_TOKEN)
-        hf_full_path = f"{_HF_REPO_NAME}/{repo_path}"
-        entries = fs.find(hf_full_path, withdirs=False)
+        entries = fs.find(_hf_path(repo_path), withdirs=False)
 
         if not entries:
             click.echo("  No files found to download.")
             return
 
-        repo_prefix = f"{_HF_REPO_NAME}/"
+        repo_prefix = _hf_path("")
         for entry in entries:
-            # entry is like "google/magenta-realtime-2/resources/musiccoca/file.bin"
+            # entry is like "<repo>@<revision>/resources/musiccoca/file.bin"
             rel_to_repo = entry[len(repo_prefix):]
             # rel_to_repo is like "resources/musiccoca/file.bin"
             if repo_path and not repo_path.endswith("/"):
@@ -237,6 +261,7 @@ def _download_hf(repo_path: str, local_path: Path) -> None:
             huggingface_hub.hf_hub_download(
                 repo_id=_HF_REPO_NAME,
                 filename=rel_to_repo,
+                revision=_HF_REVISION,
                 local_dir=str(local_dir),
                 token=_HF_TOKEN,
             )
@@ -257,8 +282,7 @@ def _list_hf_dirs(repo_path: str) -> list[str]:
 
     try:
         fs = huggingface_hub.HfFileSystem(token=_HF_TOKEN)
-        hf_full_path = f"{_HF_REPO_NAME}/{repo_path}"
-        entries = fs.ls(hf_full_path, detail=True)
+        entries = fs.ls(_hf_path(repo_path), detail=True)
 
         names = []
         for entry in entries:
@@ -340,8 +364,7 @@ def _list_checkpoint_files(source: str) -> list[str]:
         import huggingface_hub  # noqa: E402
         try:
             fs = huggingface_hub.HfFileSystem(token=_HF_TOKEN)
-            hf_full_path = f"{_HF_REPO_NAME}/{_CHECKPOINTS_SUBDIR}"
-            entries = fs.ls(hf_full_path, detail=True)
+            entries = fs.ls(_hf_path(_CHECKPOINTS_SUBDIR), detail=True)
             names = []
             for entry in entries:
                 if entry["type"] == "file":
@@ -406,6 +429,13 @@ _source_option = click.option(
     help="Download source: 'hf' (HuggingFace) or 'gcs' (Google Cloud Storage).",
 )
 
+_a2a_option = click.option(
+    "--a2a",
+    is_flag=True,
+    default=False,
+    help="Use A2A configuration.",
+)
+
 
 @models.command()
 @click.option(
@@ -416,8 +446,12 @@ _source_option = click.option(
     help="Root directory for downloaded assets.",
 )
 @_source_option
-def init(download_path, source):
+@_a2a_option
+def init(download_path, source, a2a):
     """Fetch all shared model resources (musiccoca, spectrostream)."""
+    if a2a:
+        _apply_a2a_config()
+
     download_path = Path(download_path)
     source_label = "HuggingFace" if source == "hf" else "GCS"
 
@@ -448,11 +482,15 @@ def init(download_path, source):
     help="Root directory for downloaded assets.",
 )
 @_source_option
-def download(name, download_path, source):
+@_a2a_option
+def download(name, download_path, source, a2a):
     """Download an exported model by NAME.
 
     If NAME is omitted an interactive picker lists all available models.
     """
+    if a2a:
+        _apply_a2a_config()
+
     download_path = Path(download_path)
     models_dir = download_path / "models"
     source_label = "HuggingFace" if source == "hf" else "GCS"
@@ -511,11 +549,15 @@ def checkpoints():
     help="Root directory for downloaded assets.",
 )
 @_source_option
-def download(name, download_path, source):
+@_a2a_option
+def download(name, download_path, source, a2a):
     """Download a raw model checkpoint by NAME.
 
     If NAME is omitted an interactive picker lists all available checkpoints.
     """
+    if a2a:
+        _apply_a2a_config()
+
     download_path = Path(download_path)
     ckpt_dir = download_path / "checkpoints"
     source_label = "HuggingFace" if source == "hf" else "GCS"
@@ -569,6 +611,7 @@ def download(name, download_path, source):
         huggingface_hub.hf_hub_download(
             repo_id=_HF_REPO_NAME,
             filename=f"{_CHECKPOINTS_SUBDIR}/{name}",
+            revision=_HF_REVISION,
             local_dir=str(download_path),
             token=_HF_TOKEN,
         )

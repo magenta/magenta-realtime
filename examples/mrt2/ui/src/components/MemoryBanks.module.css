@@ -1,0 +1,143 @@
+.container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 16px;
+  min-width: 0;
+  position: relative;
+  border: 1px solid var(--bg-light, #36373A);
+  border-radius: 14px;
+}
+
+.header {
+  position: absolute;
+  top: -8px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--color-bg);
+  padding: 0 6px;
+}
+
+.headerTitle {
+  color: #A3A3A5;
+  font-family: 'Google Sans', sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  margin: 0;
+}
+
+.headerInfoIcon {
+  font-size: 13px !important;
+  opacity: 0.3;
+  cursor: help;
+  color: #FFF;
+}
+
+.banksGrid {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.bankColumn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.bankCellWrapper {
+  width: 100%;
+  display: flex;
+}
+
+.bankCellWrapper.bankPressed .bankCell,
+.bankCell:has(button:active) {
+  transform: translateY(3px);
+  transition: none;
+}
+
+.bankCell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid var(--bg-light, #36373A);
+  background: #202124;
+  width: 100%;
+  padding: 0;
+  height: 45px;
+  color: #FFF;
+  text-align: center;
+  font-family: 'Google Sans', sans-serif;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 24px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  cursor: default;
+  user-select: none;
+  white-space: nowrap;
+  transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.bankCell.active {
+  outline: 1px solid #71fade;
+  outline-offset: -2px;
+}
+
+.bankCellLabel {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  text-align: left;
+}
+
+.bankColumn:last-of-type .bankCellLabel {
+  padding-left: 10px;
+}
+
+.bankCellActions {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+}
+
+.bankCellActions button {
+  padding: 5px !important;
+}
+
+.actionIcon {
+  font-size: 18px !important;
+}
+
+.bankCellDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 2px solid #000;
+  background: rgba(255, 255, 255, 0.25);
+  margin-right: 10px;
+}
+
+.bankCellDot.filled {
+  background: #71fade;
+}
+
+.bankInfoIcon {
+  font-size: 13px !important;
+  opacity: 0.3;
+  cursor: help;
+  color: #FFF;
+  margin-right: 6px;
+}

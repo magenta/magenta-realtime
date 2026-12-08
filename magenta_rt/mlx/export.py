@@ -17,19 +17,28 @@ import os.path
 from pathlib import Path
 
 import mlx.core as mx
+import mlx.nn as nn
 import numpy as np
 
 import sequence_layers.mlx as sl
-from sequence_layers.mlx import export
 
-from . import model, system
+from . import depthformer, model, system
 from . import spectrostream
-from .load_weights import load_weights, convert_to_bf16
+from .load_weights import (
+    convert_to_bf16,
+    load_weights,
+    materialize_deferred,
+    quantize_model,
+)
 from magenta_rt import paths
 from magenta_rt.config import (
+    DROPOUT_ALPHA_CONSTANT,
     DRUM_PIANOROLL,
+    INPUT_SPECTROSTREAM,
     MUSICCOCA,
-    PIANOROLL_WITH_ONSETS
+    PIANOROLL_WITH_ONSETS,
+    ROLE,
+    SILENT_SPECTROSTREAM_TOKENS,
 )
 
 
@@ -107,11 +116,29 @@ def _unflatten_state(flat, structure):
   return result
 
 
-def _discretize_cfg_token(value, step, max_bin, offset):
+def make_arrays_contiguous(module):
+  """Replace every array held by ``module`` with a row-contiguous copy.
+
+  ``mx.export_function`` serializes captured constants as raw buffers without
+  their strides, so a non-contiguous weight is scrambled on import. Since mlx
+  0.32, ``mx.array(<non-C-contiguous numpy array>)`` keeps the numpy strides,
+  which our weight loaders produce via transposes. Call this before exporting.
+
+  Unlike ``Module.parameters()``, this also covers underscore-prefixed arrays,
+  which are still captured by the exported graph.
+  """
+  def all_arrays(unused_module, unused_key, value):
+    return isinstance(value, (dict, list, mx.array))
+
+  module.apply(mx.contiguous, filter_fn=all_arrays)
+  mx.eval(module.filter_and_map(all_arrays))
+
+
+def _discretize_cfg_token(value, step, max_bin, offset, min_value=-1.0):
   """MLX-op version of ``system.discretize_cfg`` plus the reserved-token offset.
 
-  Bins a float CFG scale in [-1.0, 7.0] to a conditioning token index, then
-  shifts it by ``offset`` (the conditioning vocab's reserved-token count). This
+  Bins a float CFG scale to a conditioning token index, then shifts it by
+  ``offset`` (the conditioning vocab's reserved-token count). This
   is the MLX-op equivalent of ``magenta_rt.mlx.system.discretize_cfg`` (and of
   the binning that used to live in ``core/src/mlx_engine.cpp``, now removed so
   the C++ runtime passes raw float scales instead). The two agree except at
@@ -121,16 +148,18 @@ def _discretize_cfg_token(value, step, max_bin, offset):
   ``[1]``.
 
   Args:
-    value: CFG scale; clamped to [-1.0, 7.0].
+    value: CFG scale; clamped to [min_value, min_value + step * max_bin].
     step: Quantization step (0.2 for musiccoca/notes, 1.0 for drums).
     max_bin: Largest valid token index (40 for musiccoca/notes, 8 for drums).
     offset: Reserved-token offset added to the binned index.
+    min_value: CFG scale of token 0 (TokensConfig.cfg_min).
 
   Returns:
     int32 ``mx.array`` of shape ``[1]`` holding ``bin + offset``.
   """
-  clamped = mx.clip(value, -1.0, 7.0)
-  bin_index = mx.round((clamped - (-1.0)) / step)
+  max_value = min_value + step * max_bin
+  clamped = mx.clip(value, min_value, max_value)
+  bin_index = mx.round((clamped - min_value) / step)
   bin_index = mx.clip(bin_index, 0.0, float(max_bin))
   return bin_index.astype(mx.int32) + offset
 
@@ -138,20 +167,9 @@ def _discretize_cfg_token(value, step, max_bin, offset):
 def main(
     restore: bool = True,
     model_name: str = paths.DEFAULT_MODEL_NAME,
-    # Wide depthformer (temporal decoder):
-    num_layers: int | None = None,
-    model_dims: int | None = None,
-    hidden_dims: int | None = None,
-    # L_SHALLOW_TPU_OPTIMIZED (depth decoder):
-    depth_num_layers: int | None = None,
-    depth_model_dims: int | None = None,
-    depth_hidden_dims: int | None = None,
     # speed/performance:
     bits: int | None = None,  # 0/None/32 means no bit quantization
     quantize_group_size: int | None = None,
-    quantize_method: str = 'default',  # 'default' or 'gptq'
-    gptq_cal_steps: int = 128,  # number of calibration steps for GPTQ
-    gptq_debug_identity: bool = False,  # force H=I for sanity check
     num_codebooks: int | None = None,  # 0/None means no reduction in codebooks
     # control
     temperature: float = 1.3,
@@ -159,17 +177,61 @@ def main(
     cfg_musiccoca: float = 3.0,
     cfg_notes: float = 0.1,
     cfg_drums: float = 1.0,
-    num_cfgs: int = 2,  # 0 = disabled, 1 = musiccoca only, 2 = all (musiccoca+notes)
+    cfg_audio: float = 1.0,
+    cfg_role: float = 2.0,
+    num_cfgs: int = 2,  # 0 = disabled, 1 = musiccoca only, 2 = all (musiccoca+notes/audio)
     # utils
     output_name: str | None = None,
     output_dir: str = paths.models_dir(),
     checkpoint: str | None = None,
+    output_tokens: bool = False,
+    dad_alpha: bool = False,
+    logit_guidance: bool = False,
 ):
     """Export the MLX model to a format suitable for the MLX runtime."""
     if not output_name:
         raise ValueError("output_name must be specified")
     exp_cls = model.get_model_class(model_name)
     exp = exp_cls()
+
+
+    # Validate model type vs flags
+    use_a2a = any(cfg.key == INPUT_SPECTROSTREAM.key for cfg in exp.input_configs)
+
+    # Resolve guidance modalities
+    if use_a2a:
+        cfg_keys = ['musiccoca', 'audio']
+    else:
+        cfg_keys = ['musiccoca', 'notes']
+
+    if num_cfgs > len(cfg_keys):
+        raise ValueError(
+            f"Requested num_cfgs={num_cfgs} exceeds maximum supported by this configuration ({len(cfg_keys)}). "
+            f"Supported keys: {cfg_keys}. "
+        )
+
+    cfg_keys = cfg_keys[:num_cfgs]
+
+    # Collect CFG token configs up front so we can validate logit_guidance early.
+    # todo: This assumes that the input config has the CFG token configs AND
+    # the cfg_scale_keys in the exact same order as the inputs to be scaled.
+    cfg_token_configs = []
+    for config in exp.input_configs:
+        if not config.cfg_scale_keys:
+            continue
+        for key in config.cfg_scale_keys:
+            cfg_token_configs.append(config)
+
+    if logit_guidance:
+        if len(cfg_keys) > 0:
+            raise ValueError(
+                "--logit-guidance requires --num-cfgs=0 (CFG-conditioned model)."
+            )
+        if len(cfg_token_configs) == 0:
+            raise ValueError(
+                "--logit-guidance requires a CFG-conditioned model with CFG scale tokens."
+            )
+
     musiccoca_tokens_cfg = exp.input_configs[0]
     num_musiccoca_tokens = musiccoca_tokens_cfg.rvq_truncation_level
     print(f"Using model: {model_name} ({exp_cls.__name__})")
@@ -178,41 +240,6 @@ def main(
     # so the model class's own architecture spec (encoder_size, etc.) is used
     # by default.
     df_kwargs = dict(num_active_codebooks=num_codebooks)
-    if num_layers is not None:
-        df_kwargs["num_layers"] = num_layers
-    if model_dims is not None:
-        df_kwargs["model_dims"] = model_dims
-    if hidden_dims is not None:
-        df_kwargs["hidden_dims"] = hidden_dims
-    if depth_num_layers is not None:
-        df_kwargs["depth_num_layers"] = depth_num_layers
-    if depth_model_dims is not None:
-        df_kwargs["depth_model_dims"] = depth_model_dims
-    if depth_hidden_dims is not None:
-        df_kwargs["depth_hidden_dims"] = depth_hidden_dims
-
-    # Resolve actual num_layers for context size computation.
-    # Must set max_past_horizon before depthformer_config() since it reads
-    # these values from the exp instance.
-    #
-    # The `20*25` literal is the design target for the model's *effective*
-    # receptive field, in frames (frame rate is 25 Hz, so this is 20 s).
-    # Local-attention windows of size W per layer compound across N layers
-    # to give an effective receptive field of roughly N·W frames, so we
-    # divide the budget evenly: W = 20*25 // N. For divisible N (4, 5, 10,
-    # 20, 25) this is exactly 500 frames; for N=12 (XXL_SHALLOWEST_WIDE)
-    # it rounds down to W=41 → N·W=492 ≈ 19.7 s.
-    #
-    # This is a model design choice baked into the exported .mlxfn (the
-    # attention-mask shapes use W). Inference *cannot* see context older
-    # than ~20 s, and prefill should target ~N·W frames of clean tokens
-    # to fully saturate every layer's KV cache. Anything more is wasted;
-    # the receptive field is a hard ceiling.
-    actual_num_layers = num_layers if num_layers is not None else exp.decoder_temporal_size.num_layers
-    max_past_horizon = 20*25 // actual_num_layers
-    exp.encoder_max_past_horizon = max_past_horizon
-    exp.decoder_temporal_self_attention_max_past_horizon = max_past_horizon
-    exp.decoder_temporal_cross_attention_max_past_horizon = max_past_horizon
 
     depthformer_config = exp.depthformer_config(**df_kwargs)
 
@@ -224,7 +251,7 @@ def main(
         )
     )
 
-    mrt_config = system.MagentaRT2Sampler.Config(
+    mrt_config = system.MagentaRTSampler.Config(
         depthformer=depthformer_config,
         spectrostream=spectrostream_config,
         int16_outputs=False,
@@ -256,170 +283,73 @@ def main(
             'temperature': mx.array([1.0]),
             'top_k': mx.array([40]),
         }
-        export._materialize_deferred(mrt_sampler, batch_size=1, input_spec=input_spec, constants=dummy_constants)
+        materialize_deferred(mrt_sampler, batch_size=1, input_spec=input_spec, constants=dummy_constants)
         convert_to_bf16(mrt_sampler.depthformer)
 
     if bits and bits < 32:
         # Quantize weights to int4/int8 for reduced memory bandwidth
         if quantize_group_size is None:
            quantize_group_size = 32 if bits == 4 else 64
+        print(f"Quantizing model weights to {bits}-bit (default nn.quantize).")
+        quantize_model(mrt_sampler, group_size=quantize_group_size, bits=bits)
 
-        if quantize_method == 'gptq':
-            print(f"GPTQ quantizing model weights to {bits}-bit "
-                  f"(group_size={quantize_group_size}, cal_steps={gptq_cal_steps})...")
-            from .gptq import gptq_calibrate_and_quantize
-            import csv
-
-            # Load diverse MusicCoCa prompts from eval prompt set.
-            # Using real prompts (not random) ensures the Hessian reflects
-            # actual activation distributions across diverse musical styles.
-            prompt_csv = Path(__file__).resolve().parent.parent / 'data' / 'example_prompt_set.csv'
-            from magenta_rt.musiccoca import MusicCoCa
-            coca = MusicCoCa()
-            musiccoca_prompts = []
-            with open(prompt_csv) as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    tokens = coca.tokenize(coca.embed(row['prompt'])).tolist()
-                    musiccoca_prompts.append(tokens[:num_musiccoca_tokens])
-            print(f"  Loaded {len(musiccoca_prompts)} calibration prompts from {prompt_csv.name}")
-
-            # Default gptq_cal_steps=128 runs ~5s of streaming generation
-            # (at 25Hz), cycling through all 128 prompts once. This gives
-            # ~384 activation samples per layer (128 steps × 3 CFG batch).
-
-            _t_val = mx.array([temperature])
-            _k_val = mx.array([top_k], dtype=mx.int32)
-            _cfg_musiccoca_val = mx.array([cfg_musiccoca])
-            _cfg_notes_val = mx.array([cfg_notes])
-
-            cfg_keys = ['musiccoca', 'notes']
-
-            cfg_keys = cfg_keys[:num_cfgs]
-
-            def _make_cal_inputs(musiccoca_tokens):
-                """Build conditioning inputs for a single MusicCoCa prompt."""
-                c_list = []
-                for cfg in exp.input_configs:
-                    if cfg.key == MUSICCOCA.key:
-                        tokens = list(musiccoca_tokens)
-                    else:
-                        tokens = [-1] * cfg.rvq_truncation_level
-                    c_list.extend(tokens)
-                cond = np.array(c_list, dtype=np.int32) + NUM_RESERVED_TOKENS
-                block = sl.Sequence(
-                    mx.array(cond.reshape(1, 1, -1), dtype=mx.int32),
-                    mx.array([[True]], dtype=mx.bool_),
-                )
-
-                def _make_cal_neg(mask_key):
-                    neg_list = []
-                    for cfg in exp.input_configs:
-                        if cfg.key == MUSICCOCA.key and mask_key == 'musiccoca':
-                            tokens = [-1] * cfg.rvq_truncation_level
-                        elif cfg.key == PIANOROLL_WITH_ONSETS.key and mask_key == 'notes':
-                            tokens = [-1] * cfg.rvq_truncation_level
-                        # Otherwise use positive tokens
-                        elif cfg.key == MUSICCOCA.key:
-                            tokens = list(musiccoca_tokens)
-                        else:
-                            tokens = [-1] * cfg.rvq_truncation_level
-                        neg_list.extend(tokens)
-                    neg_tokens = np.array(neg_list, dtype=np.int32) + NUM_RESERVED_TOKENS
-                    return sl.Sequence(
-                        mx.array(neg_tokens.reshape(1, 1, -1), dtype=mx.int32),
-                        mx.array([[True]], dtype=mx.bool_),
-                    )
-
-                constants = {
-                    "temperature": _t_val,
-                    "top_k": _k_val,
-                }
-                for key in cfg_keys:
-                    scale_val = (
-                        _cfg_musiccoca_val if key == 'musiccoca' else
-                        _cfg_notes_val
-                    )
-                    constants[f"classifier_free_guidance_scale_{key}"] = scale_val
-                    constants[f"classifier_free_guidance_negative_{key}"] = _make_cal_neg(key)
-                return block, constants
-
-            def _calibrate_fn(model_unused):
-                _input_spec = sl.ChannelSpec(shape=(exp.input_num_channels,), dtype=mx.int32)
-                # Run multiple streaming steps per prompt before switching.
-                # State is continuous (no reset) — captures both within-prompt
-                # temporal evolution and prompt transition dynamics.
-                steps_per_prompt = max(1, gptq_cal_steps // len(musiccoca_prompts))
-                first_block, first_constants = _make_cal_inputs(musiccoca_prompts[0])
-                _state = mrt_sampler.get_initial_state(
-                    1, _input_spec, constants=first_constants, training=False)
-                for step_i in range(gptq_cal_steps):
-                    prompt_idx = (step_i // steps_per_prompt) % len(musiccoca_prompts)
-                    block, constants = _make_cal_inputs(musiccoca_prompts[prompt_idx])
-                    y, _state, _ = mrt_sampler.step_with_emits(
-                        x=block, state=_state,
-                        constants=constants, training=False)
-                    mx.eval(y.values)
-                    if (step_i + 1) % 32 == 0:
-                        print(f"    Calibration step {step_i + 1}/{gptq_cal_steps}")
-
-            hessian_save_path = Path(output_dir) / f"{output_name}_hessians.safetensors"
-            gptq_calibrate_and_quantize(
-                mrt_sampler, _calibrate_fn,
-                bits=bits, group_size=quantize_group_size,
-                debug_identity_hessian=gptq_debug_identity,
-                hessian_save_path=hessian_save_path)
-        else:
-            print(f"Quantizing model weights to {bits}-bit (default nn.quantize).")
-            import mlx.nn as nn
-            nn.quantize(mrt_sampler, group_size=quantize_group_size, bits=bits)
+    make_arrays_contiguous(mrt_sampler)
 
     if num_codebooks:
         print(f"Active codebooks: {num_codebooks} / {mrt_sampler.depthformer.decoder.config.num_codebooks}")
 
     input_spec = sl.ChannelSpec(shape=(exp.input_num_channels,), dtype=mx.int32)
 
-    def init_state(constants):
-        return mrt_sampler.get_initial_state(1, input_spec, constants=constants, training=False)
+    def init_state(step_batch_size, constants):
+        if step_batch_size == 1:
+            return mrt_sampler.get_initial_state(1, input_spec, constants=constants, training=False)
+        spec = input_spec
+        states = []
+        for i, l in enumerate(mrt_sampler.layers):
+            layer_bs = step_batch_size if i == 0 else 1
+            states.append(l.get_initial_state(layer_bs, spec, training=False, constants=constants))
+            spec = l.get_output_spec(spec, constants=constants)
+        return tuple(states)
 
     # --- Set up conditioning inputs ---
-    # Drums: -1:"let model decide"; 0:"don't play drums"; 1:"please play drums"
-    musiccoca = [660, 1016, 295, 206, 857, 841, 391, 857, 619, 70, 401, 22]
+    musiccoca = [679, 132, 480, 389, 160, 1010, 254, 533, 156, 85, 874, 981] # disco funk (no norm)
     musiccoca = musiccoca[:num_musiccoca_tokens]
 
-    standard_cfg_keys = ['musiccoca', 'notes']
-
-    cfg_keys = standard_cfg_keys[:num_cfgs]
+    silent_input_tokens = list(SILENT_SPECTROSTREAM_TOKENS[:8]) # Input RVQ=8
 
     # Build positive conditioning sequence
     cond_list = []
     for cfg in exp.input_configs:
-        if 'cfg' in cfg.key:
-            continue
+        if cfg.cfg_scale_keys:
+            continue # Skip CFG tokens in the exported function's input block
         if cfg.key == MUSICCOCA.key:
             tokens = list(musiccoca)
+        elif cfg.key == INPUT_SPECTROSTREAM.key and use_a2a:
+            tokens = list(silent_input_tokens)
         else:
             tokens = [-1] * cfg.rvq_truncation_level
         cond_list.extend(tokens)
     cond_tokens = np.array(cond_list, dtype=np.int32) + NUM_RESERVED_TOKENS
-    block = sl.Sequence(
-        mx.array(cond_tokens.reshape(1, 1, -1), dtype=mx.int32),
-        mx.array([[True]], dtype=mx.bool_),
-    )
+    cond_values_b1 = mx.array(cond_tokens.reshape(1, 1, -1), dtype=mx.int32)
+    cond_values_b2 = mx.concatenate([cond_values_b1, cond_values_b1], axis=0)
 
     # Build negative sequences
     def make_negative(mask_key):
         neg_list = []
         for cfg in exp.input_configs:
-            if 'cfg' in cfg.key:
+            if cfg.cfg_scale_keys:
                 continue
             if cfg.key == MUSICCOCA.key and mask_key == 'musiccoca':
                 tokens = [-1] * cfg.rvq_truncation_level
             elif cfg.key == PIANOROLL_WITH_ONSETS.key and mask_key == 'notes':
                 tokens = [-1] * cfg.rvq_truncation_level
+            elif cfg.key == INPUT_SPECTROSTREAM.key and mask_key == 'audio':
+                tokens = [-1] * cfg.rvq_truncation_level
             # Otherwise use positive tokens
             elif cfg.key == MUSICCOCA.key:
                 tokens = list(musiccoca)
+            elif cfg.key == INPUT_SPECTROSTREAM.key:
+                tokens = list(silent_input_tokens)
             else:
                 tokens = [-1] * cfg.rvq_truncation_level
             neg_list.extend(tokens)
@@ -429,32 +359,88 @@ def main(
             mx.array([[True]], dtype=mx.bool_),
         )
 
-    negatives = {key: make_negative(key) for key in standard_cfg_keys}
+    negatives = {key: make_negative(key) for key in cfg_keys}
 
     t_val = mx.array([temperature])
     k_val = mx.array([top_k], dtype=mx.int32)
-    cfg_musiccoca_val = mx.array([cfg_musiccoca])
-    cfg_notes_val = mx.array([cfg_notes])
-    cfg_drums_val = mx.array([cfg_drums])
+    cfg_scale_by_key_b1 = {
+        MUSICCOCA.key: mx.array([cfg_musiccoca], dtype=mx.float32),
+        PIANOROLL_WITH_ONSETS.key: mx.array([cfg_notes], dtype=mx.float32),
+        DRUM_PIANOROLL.key: mx.array([cfg_drums], dtype=mx.float32),
+        INPUT_SPECTROSTREAM.key: mx.array([cfg_audio], dtype=mx.float32),
+        ROLE.key: mx.array([cfg_role], dtype=mx.float32),
+    }
+    cfg_scale_by_key_b2 = {
+        k: mx.concatenate([v, v], axis=0)
+        for k, v in cfg_scale_by_key_b1.items()
+    }
+
+    coarse_style_val = mx.array([0.0], dtype=mx.float32)
+    fine_style_val = mx.array([0.0], dtype=mx.float32)
+    cutoff_val = mx.array([3.0], dtype=mx.float32)
+
+    # Resolve dropout alpha for tracing
+    default_alpha = getattr(exp, 'temporal_dropout_alpha', 0.1)
+    if default_alpha is None:
+        default_alpha = 0.1
+    alpha_val = mx.array([default_alpha])
+
+    def _build_step_args(step_batch_size, forced_tokens_val, step_flat_state):
+        """Build the argument list for a streaming_step call."""
+        use_guidance = step_batch_size == 2
+        cond_val = cond_values_b2 if use_guidance else cond_values_b1
+        scales_map = cfg_scale_by_key_b2 if use_guidance else cfg_scale_by_key_b1
+        step_args = [cond_val, t_val, k_val]
+        if dad_alpha:
+            step_args.append(alpha_val)
+        if needs_scales:
+            for cfg in exp.input_configs:
+                if cfg.key in scales_map:
+                    step_args.append(scales_map[cfg.key])
+        for key in cfg_keys:
+            step_args.append(negatives[key].values)
+        if use_guidance:
+            step_args.extend([coarse_style_val, fine_style_val, cutoff_val])
+        step_args.append(forced_tokens_val)
+        step_args.extend(step_flat_state)
+        return step_args
 
     constants = {
         "temperature": t_val,
         "top_k": k_val,
+        DROPOUT_ALPHA_CONSTANT: alpha_val,
     }
     for key in cfg_keys:
-        scale_val = cfg_musiccoca_val if key == 'musiccoca' else cfg_notes_val
+        scale_val = (
+            cfg_scale_by_key_b1[MUSICCOCA.key] if key == 'musiccoca' else
+            cfg_scale_by_key_b1[PIANOROLL_WITH_ONSETS.key] if key == 'notes' else
+            cfg_scale_by_key_b1[INPUT_SPECTROSTREAM.key]
+        )
         constants[f"classifier_free_guidance_scale_{key}"] = scale_val
         constants[f"classifier_free_guidance_negative_{key}"] = negatives[key]
 
-    print(f"Using {len(cfg_keys)} CFGs ({', '.join(cfg_keys)}) → batch multiplier = {len(cfg_keys)+1}x")
+    if logit_guidance:
+        print(
+            "Using unified batch=1 + batch=2 logit-guidance mode "
+            "(exports both batch_size=1 and CFG-style batch_size=2 with shared weights)"
+        )
+    else:
+        print(f"Using {len(cfg_keys)} CFGs ({', '.join(cfg_keys)}) → batch multiplier = {len(cfg_keys)+1}x")
 
-    has_cfg_tokens = any('cfg' in cfg.key for cfg in exp.input_configs)
-    state = init_state(constants)
-    flat_state, structure = _flatten_state(state)
+    needs_scales = len(cfg_keys) > 0 or len(cfg_token_configs) > 0
+    num_appended_scales = sum(1 for cfg in exp.input_configs if not cfg.cfg_scale_keys) if needs_scales else 0
+
+    state_b1 = init_state(1, constants)
+    flat_state_b1, structure = _flatten_state(state_b1)
+    if logit_guidance:
+        state_b2 = init_state(2, constants)
+        flat_state_b2, structure_b2 = _flatten_state(state_b2)
+        if structure_b2 != structure:
+            raise RuntimeError("batch=1 and batch=2 state structures do not match.")
 
     # todo: this mx.compile decorator isn't helping performance for some reason.
     # @partial(mx.compile, inputs=(mx.random.state, structure), outputs=mx.random.state)
-    def streaming_step(x_values, temperature_arg, top_k_arg, *flat_args):
+    def _streaming_step_impl(x_values, temperature_arg, top_k_arg, dropout_alpha_arg, flat_args):
         # Discretize the float CFG scales and append them to the conditioning
         # token slots (musiccoca, notes, drums) if required by the model. This replaces the
         # discretize_cfg() logic that previously lived in
@@ -463,61 +449,112 @@ def main(
         # the positive block and both CFG negative blocks, matching the old C++
         # behavior where each negative was a copy of the positive conditioning
         # with one modality masked.
-        num_scales = sum(1 for cfg in exp.input_configs if 'cfg' not in cfg.key)
-        num_negs = len(standard_cfg_keys)
+        step_batch_size = x_values.shape[0]
+        use_guidance = logit_guidance and step_batch_size == 2
+        num_scales = num_appended_scales
+        num_negs = len(cfg_keys)
+        num_guidance = 3 if use_guidance else 0
 
         scales_args = list(flat_args[:num_scales])
         negs_args = list(flat_args[num_scales:num_scales + num_negs])
-        forced_tokens = flat_args[num_scales + num_negs]
-        state_flat = flat_args[num_scales + num_negs + 1:]
+        guidance_args = list(flat_args[num_scales + num_negs:num_scales + num_negs + num_guidance])
+        forced_tokens = flat_args[num_scales + num_negs + num_guidance]
+        state_flat = flat_args[num_scales + num_negs + num_guidance + 1:]
 
-        # todo: make number of CFG tokens configurable
-        if has_cfg_tokens:
-            cfg_tokens = mx.concatenate([
-                _discretize_cfg_token(scales_args[0], 0.2, 40, NUM_RESERVED_TOKENS),
-                _discretize_cfg_token(scales_args[1], 0.2, 40, NUM_RESERVED_TOKENS),
-                _discretize_cfg_token(scales_args[2], 1.0, 8, NUM_RESERVED_TOKENS),
-            ], axis=-1).reshape(1, 1, 3)
+        if len(cfg_token_configs) > 0:
+            cfg_tokens = mx.stack([
+                _discretize_cfg_token(scales_args[i], cfg.step, cfg.codebook_size-1, cfg.token_offset, cfg.cfg_min)
+                for i, cfg in enumerate(cfg_token_configs)
+            ], axis=-1).reshape(step_batch_size, 1, len(cfg_token_configs))
             x_values = mx.concatenate([x_values, cfg_tokens], axis=-1)
             negs_args = [
                 mx.concatenate([neg, cfg_tokens], axis=-1) for neg in negs_args
             ]
 
         state = _unflatten_state(list(state_flat), structure)
-        x = sl.Sequence(x_values, mx.array([[True]], dtype=mx.bool_))
+        x = sl.Sequence(x_values, mx.ones((step_batch_size, 1), dtype=mx.bool_))
 
         dynamic_constants = {
             "temperature": temperature_arg,
             "top_k": top_k_arg,
         }
+        if dropout_alpha_arg is not None:
+            dynamic_constants[DROPOUT_ALPHA_CONSTANT] = dropout_alpha_arg
+        dynamic_constants["forced_output"] = (
+            mx.concatenate([forced_tokens, forced_tokens], axis=0)
+            if use_guidance
+            else forced_tokens
+        )
+        if use_guidance:
+            dynamic_constants[depthformer.LOGIT_GUIDANCE_COARSE_STYLE_CONSTANT] = guidance_args[0]
+            dynamic_constants[depthformer.LOGIT_GUIDANCE_FINE_STYLE_CONSTANT] = guidance_args[1]
+            dynamic_constants[depthformer.LOGIT_GUIDANCE_CUTOFF_CONSTANT] = guidance_args[2]
+
         for i, key in enumerate(cfg_keys):
             dynamic_constants[f"classifier_free_guidance_scale_{key}"] = scales_args[i]
             dynamic_constants[f"classifier_free_guidance_negative_{key}"] = sl.Sequence(negs_args[i], mx.array([[True]], dtype=mx.bool_))
 
-        y, new_state, _ = mrt_sampler.step_with_emits(x=x, state=state, constants=dynamic_constants, forced_tokens=forced_tokens, training=False)
-        new_flat, _ = _flatten_state(new_state)
+        if output_tokens or use_guidance:
+            # Step through layers manually to capture intermediate tokens and/or
+            # slice the committed batch=2 CFG-style output back to batch=1
+            # before SpectroStream decoding.
+            new_state = []
+            layer_outputs = []
+            x_in = x
+            for i, (l, s) in enumerate(zip(mrt_sampler.layers, state)):
+                x_out, s_out = l.step(x_in, s, training=False, constants=dynamic_constants)
+                new_state.append(s_out)
+                if use_guidance and i == 0:
+                    x_out = x_out[0:1]
+                layer_outputs.append(x_out)
+                x_in = x_out # feed to next layer
+
+            y = x_in # Final output (audio)
+
+            new_flat, _ = _flatten_state(tuple(new_state))
+        else:
+            y, new_state, _ = mrt_sampler.step_with_emits(x=x, state=state, constants=dynamic_constants, training=False)
+            new_flat, _ = _flatten_state(new_state)
+
         y = mx.swapaxes(y.values, -2, -1)  # [B, T, C] -> [B, C, T]
         y = mx.reshape(mx.flatten(y), (1, 2, -1)) # Force physically contiguous memory allocation
-        return (y, *new_flat)
 
-    empty_forced_tokens = mx.zeros((1, 0, rvq_truncation), dtype=mx.int32)
-    print("warming up for export...")
-    for _ in range(5):
-        warmup_args = [block.values, t_val, k_val]
-        for cfg in exp.input_configs:
-            if cfg.key == MUSICCOCA.key:
-                warmup_args.append(cfg_musiccoca_val)
-            elif cfg.key == PIANOROLL_WITH_ONSETS.key:
-                warmup_args.append(cfg_notes_val)
-            elif cfg.key == DRUM_PIANOROLL.key:
-                warmup_args.append(cfg_drums_val)
-        for key in standard_cfg_keys:
-            warmup_args.append(negatives[key].values)
-        warmup_args.append(empty_forced_tokens)
-        warmup_args.extend(flat_state)
+        if output_tokens:
+            # Intermediate output (tokens) is output of layer 1 (convert_from_unique_codes)
+            tokens = layer_outputs[1].values
+            tokens = mx.reshape(tokens, (-1,)) # Flatten tokens
+            return (y, tokens, *new_flat)
+        else:
+            return (y, *new_flat)
 
-        y_values, *flat_state = streaming_step(*warmup_args)
-        mx.eval(y_values, *flat_state)  # Force evaluation
+    # Adapt signature if using DAD Alpha
+    if dad_alpha:
+        def streaming_step(x_values, temperature_arg, top_k_arg, dropout_alpha_arg, *flat_args):
+            return _streaming_step_impl(x_values, temperature_arg, top_k_arg, dropout_alpha_arg, flat_args)
+    else:
+        def streaming_step(x_values, temperature_arg, top_k_arg, *flat_args):
+            return _streaming_step_impl(x_values, temperature_arg, top_k_arg, None, flat_args)
+
+    # "No forcing" is signaled by filling all codebooks with the sentinel
+    # value (-1 = use sampled output).  Shape is always (1, num_codebooks).
+    empty_forced_tokens = mx.full((1, rvq_truncation), -1, dtype=mx.int32)
+
+    def _warmup(step_batch_size, step_flat_state):
+        for _ in range(5):
+            warmup_args = _build_step_args(step_batch_size, empty_forced_tokens, step_flat_state)
+            if output_tokens:
+                y_values, tokens_values, *step_flat_state = streaming_step(*warmup_args)
+                mx.eval(y_values, tokens_values, *step_flat_state) # Force evaluation
+            else:
+                y_values, *step_flat_state = streaming_step(*warmup_args)
+                mx.eval(y_values, *step_flat_state) # Force evaluation
+        return step_flat_state
+
+    print("warming up batch=1 for export...")
+    flat_state_b1 = _warmup(1, flat_state_b1)
+    if logit_guidance:
+        print("warming up batch=2 (CFG-style logit guidance) for export...")
+        flat_state_b2 = _warmup(2, flat_state_b2)
     print("warmed up.")
 
     export_dir = Path(output_dir).resolve()
@@ -530,39 +567,13 @@ def main(
 
     # todo: using shapeless=True could have performance cost, but
     # it would allow us to do parallel prefill over inputs with a dynamic time axis.
+    # Forced tokens shape is always (1, num_codebooks) — only one trace needed per
+    # batch mode. When logit_guidance=True, both batch=1 and batch=2 traces are
+    # exported into the same .mlxfn, deduplicating all model weights on disk.
     with mx.exporter(mlxfn_path, streaming_step, shapeless=False) as exporter:
-        # Build export args list dynamically
-        args = [block.values, t_val, k_val]
-        for cfg in exp.input_configs:
-            if cfg.key == MUSICCOCA.key:
-                args.append(cfg_musiccoca_val)
-            elif cfg.key == PIANOROLL_WITH_ONSETS.key:
-                args.append(cfg_notes_val)
-            elif cfg.key == DRUM_PIANOROLL.key:
-                args.append(cfg_drums_val)
-        for key in standard_cfg_keys:
-            args.append(negatives[key].values)
-        args.append(empty_forced_tokens)
-        args.extend(flat_state)
-
-        exporter(*args)
-        forced_tokens = mx.zeros((1, 1, rvq_truncation), dtype=mx.int32)
-        
-        # Build step 2 args dynamically
-        # (re-uses values, state is modified so it doesn't matter)
-        args2 = [block.values, t_val, k_val]
-        for cfg in exp.input_configs:
-            if cfg.key == MUSICCOCA.key:
-                args2.append(cfg_musiccoca_val)
-            elif cfg.key == PIANOROLL_WITH_ONSETS.key:
-                args2.append(cfg_notes_val)
-            elif cfg.key == DRUM_PIANOROLL.key:
-                args2.append(cfg_drums_val)
-        for key in standard_cfg_keys:
-            args2.append(negatives[key].values)
-        args2.append(forced_tokens)
-        args2.extend(flat_state)
-        exporter(*args2)
+        exporter(*_build_step_args(1, empty_forced_tokens, flat_state_b1))
+        if logit_guidance:
+            exporter(*_build_step_args(2, empty_forced_tokens, flat_state_b2))
 
     print(f'Exported transformer to {mlxfn_path}')
 
@@ -571,15 +582,56 @@ def main(
     # (from flat_state after warm-up), since the warm-up loop can promote
     # dtypes (e.g. int32 -> int64).
     # TODO: need to find out why stream_step promotes dtypes
-    traced_dtypes = [arr.dtype for arr in flat_state]
-    state = init_state(constants)
-    fresh_flat, _ = _flatten_state(state)
-    flat_state = [arr.astype(dt) for arr, dt in zip(fresh_flat, traced_dtypes)]
-    mx.eval(*flat_state) if flat_state else None
+    traced_dtypes_b1 = [arr.dtype for arr in flat_state_b1]
+    fresh_b1, _ = _flatten_state(init_state(1, constants))
+    clean_b1 = [arr.astype(dt) for arr, dt in zip(fresh_b1, traced_dtypes_b1)]
+    mx.eval(*clean_b1) if clean_b1 else None
 
-    state_dict = {f'state_{i}': arr for i, arr in enumerate(flat_state)}
-    mx.save_safetensors(state_path, state_dict)
-    print(f'Exported {len(flat_state)} state arrays to {state_path}')
+    guidance_batch_indices = []
+    if logit_guidance:
+        traced_dtypes_b2 = [arr.dtype for arr in flat_state_b2]
+        if traced_dtypes_b2 != traced_dtypes_b1:
+            raise RuntimeError(
+                "batch=1 and batch=2 traced state dtypes diverged; cannot share "
+                "base state_safetensors."
+            )
+        fresh_b2, _ = _flatten_state(init_state(2, constants))
+        clean_b2 = [arr.astype(dt) for arr, dt in zip(fresh_b2, traced_dtypes_b2)]
+        mx.eval(*clean_b2) if clean_b2 else None
+        for i, (a1, a2) in enumerate(zip(clean_b1, clean_b2)):
+            if a1.shape != a2.shape:
+                if not (
+                    len(a1.shape) >= 1
+                    and a1.shape[0] == 1
+                    and a2.shape == (2,) + a1.shape[1:]
+                ):
+                    raise RuntimeError(
+                        f"Unexpected batch=1 vs batch=2 state shape mismatch at "
+                        f"state_{i}: {a1.shape} vs {a2.shape}"
+                    )
+                guidance_batch_indices.append(i)
+
+    # Always save the batch=1 initial state under state_0..state_N so the
+    # exported directory stays 100% backward-compatible with batch=1-only
+    # loaders. Guidance-capable loaders expand `guidance_batch_indices` along
+    # axis 0 (concat({s, s}, 0)) to construct the batch=2 state.
+    state_dict = {f'state_{i}': arr for i, arr in enumerate(clean_b1)}
+    metadata = {
+        "signature_num_float_scales": str(num_appended_scales),
+        "signature_cond_size": str(cond_values_b1.shape[-1]),
+        "signature_num_negative_inputs": str(len(cfg_keys)),
+        "signature_has_dad_alpha": "true" if dad_alpha else "false",
+        "output_tokens": "true" if output_tokens else "false"
+    }
+    if logit_guidance:
+        metadata["signature_logit_guidance"] = "true"
+        metadata["signature_logit_guidance_version"] = "1"
+        metadata["signature_supports_batch1"] = "true"
+        metadata["signature_logit_guidance_batch_state_indices"] = ",".join(
+            str(i) for i in guidance_batch_indices
+        )
+    mx.save_safetensors(state_path, state_dict, metadata=metadata)
+    print(f'Exported {len(clean_b1)} state arrays to {state_path} with metadata: {metadata}')
 
 
 
@@ -591,20 +643,9 @@ if __name__ == "__main__":
     parser.add_argument("--model", default=paths.DEFAULT_MODEL_NAME, type=str,
                         help=f"Model variant name (default: {paths.DEFAULT_MODEL_NAME}).")
 
-    parser.add_argument("--num-layers", default=None, type=int, help="Number of layers (default: from model spec)")
-    parser.add_argument("--model-dims", default=None, type=int, help="Model dimension (default: from model spec)")
-    parser.add_argument("--hidden-dims", default=None, type=int, help="Hidden dimension (default: from model spec)")
-
     parser.add_argument("--bits", default=None, type=int, choices=[2, 3, 4, 5, 6, 8])
     parser.add_argument("--quantize-group-size", default=None, type=int,
         help="Only matters if `--bits` is set.")
-    parser.add_argument("--quantize-method", default='default',
-        choices=['default', 'gptq'],
-        help="Quantization method: 'default' (nn.quantize), 'gptq' (GPTQ calibrated).")
-    parser.add_argument("--gptq-cal-steps", default=128, type=int,
-        help="Number of calibration steps for GPTQ (default: 128).")
-    parser.add_argument("--gptq-debug-identity", action="store_true", default=False,
-        help="Force H=I for GPTQ (sanity check: should match nn.quantize).")
 
     parser.add_argument("--num-codebooks", default=None, type=int)
 
@@ -613,8 +654,16 @@ if __name__ == "__main__":
     parser.add_argument("--cfg-musiccoca", default=3.0, type=float)
     parser.add_argument("--cfg-notes", default=1.0, type=float)
     parser.add_argument("--cfg-drums", default=1.0, type=float)
+    parser.add_argument("--cfg-audio", default=1.0, type=float)
+    parser.add_argument("--cfg-role", default=2.0, type=float)
     parser.add_argument("--num-cfgs", default=2, type=int, choices=[0, 1, 2],
                         help="Number of CFGs to use: 0=disabled (1x batch), 1=musiccoca only (2x batch), 2=all (3x batch)")
+    parser.add_argument("--output-tokens", action="store_true", default=False,
+                        help="Include intermediate token output in the exported function.")
+    parser.add_argument("--dad-alpha", action="store_true", default=False,
+                        help="Export dropout alpha as an inference-time control.")
+    parser.add_argument("--logit-guidance", action="store_true", default=False,
+                        help="Export unified batch=1 + batch=2 CFG-style logit-guidance model (shared weights) with Coarse/Fine Style and Cutoff controls.")
 
     parser.add_argument(
         '--skip-restore',
@@ -640,21 +689,20 @@ if __name__ == "__main__":
     main(
         restore=args.restore,
         model_name=args.model,
-        num_layers=args.num_layers,
-        model_dims=args.model_dims,
-        hidden_dims=args.hidden_dims,
         bits=args.bits,
         quantize_group_size=args.quantize_group_size,
-        quantize_method=args.quantize_method,
-        gptq_cal_steps=args.gptq_cal_steps,
-        gptq_debug_identity=args.gptq_debug_identity,
         num_codebooks=args.num_codebooks,
         temperature=args.temperature,
         top_k=args.top_k,
         cfg_musiccoca=args.cfg_musiccoca,
         cfg_notes=args.cfg_notes,
         cfg_drums=args.cfg_drums,
+        cfg_audio=args.cfg_audio,
+        cfg_role=args.cfg_role,
         num_cfgs=args.num_cfgs,
         output_name=args.output_name,
         checkpoint=args.checkpoint,
+        output_tokens=args.output_tokens,
+        dad_alpha=args.dad_alpha,
+        logit_guidance=args.logit_guidance,
     )

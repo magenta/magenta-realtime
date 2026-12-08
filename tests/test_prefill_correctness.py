@@ -30,8 +30,8 @@ import mlx.core as mx
 import numpy as np
 import numpy.testing as npt
 
-import magenta_rt  # noqa: F401 — activates vendored sequence_layers
 import sequence_layers.mlx as sl
+from magenta_rt.mlx import depthformer
 from magenta_rt.mlx import model
 from magenta_rt.mlx import system
 from magenta_rt.mlx import spectrostream
@@ -51,14 +51,14 @@ class TestPrefillCorrectness(unittest.TestCase):
             raise unittest.SkipTest(f"Checkpoint not found: {checkpoint_path}")
 
         print('Building MLX model (compute_dtype=bfloat16)...')
-        mrt_model = model.MagentaRT2ModelSmall()
+        mrt_model = model.MagentaRTMIDISmall()
         mrt_model.compute_dtype = mx.bfloat16
 
         depthformer_config = mrt_model.depthformer_config()
         spectrostream_config = spectrostream.stft_spectrostream_40ms_generic_48khz_stereo_config(
             rvq_truncation_level=16, use_unique_codes=False,
         )
-        mrt_config = system.MagentaRT2Sampler.Config(
+        mrt_config = system.MagentaRTSampler.Config(
             depthformer=depthformer_config, spectrostream=spectrostream_config,
         )
         cls.mrt_sampler = mrt_config.make()
@@ -87,7 +87,7 @@ class TestPrefillCorrectness(unittest.TestCase):
 
         # Use the sampler layer directly to handle forced_tokens
         sampler = self.mrt_sampler.layers[0]
-        state = sampler.get_initial_state(1, input_spec, constants=self.constants)
+        state = sampler.get_initial_state(1, input_spec, training=False, constants=self.constants)
 
         codebook_size = self.mrt_sampler.cfg.spectrostream.quantizer.num_embeddings
         num_codebooks = self.mrt_sampler.cfg.depthformer.decoder.num_codebooks
@@ -104,7 +104,10 @@ class TestPrefillCorrectness(unittest.TestCase):
         print(f"Prefilling {num_prefill_frames} frames...")
         for step in range(num_prefill_frames - 1):
             prev_token = prefill_seq[:, step:step+1, :]
-            y, state = sampler.step(x=self.block, state=state, forced_tokens=prev_token, constants=self.constants)
+            # forced_output is passed via constants as (batch, num_codebooks).
+            step_constants = dict(self.constants)
+            step_constants[depthformer.FORCED_OUTPUT_CONSTANT] = prev_token[:, 0, :]
+            y, state = sampler.step(x=self.block, state=state, training=False, constants=step_constants)
             mx.eval(y.values, state)
             npt.assert_array_equal(y.values, prev_token, err_msg=f"Output at step {step} does not match forced tokens")
 
@@ -122,7 +125,7 @@ class TestPrefillCorrectness(unittest.TestCase):
         # Run 5 more steps (autoregressive)
         outputs_1 = []
         for _ in range(5):
-            y, state = sampler.step(x=self.block, state=state, constants=self.constants)
+            y, state = sampler.step(x=self.block, state=state, training=False, constants=self.constants)
             mx.eval(y.values, state)
             outputs_1.append(np.array(y.values))
 
@@ -132,7 +135,7 @@ class TestPrefillCorrectness(unittest.TestCase):
         # Run 5 steps again from restored state
         outputs_2 = []
         for _ in range(5):
-            y, restored_state = sampler.step(x=self.block, state=restored_state, constants=self.constants)
+            y, restored_state = sampler.step(x=self.block, state=restored_state, training=False, constants=self.constants)
             mx.eval(y.values, restored_state)
             outputs_2.append(np.array(y.values))
 

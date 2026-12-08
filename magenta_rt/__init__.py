@@ -12,43 +12,47 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Magenta RealTime 2 — real-time streaming audio generation."""
+"""Magenta RealTime — real-time streaming audio generation."""
 
-# Activate vendored sequence_layers if it is not installed as a package.
-from magenta_rt._vendor import _vendor_hook
-_vendor_hook.install()
-del _vendor_hook
-
-__version__ = "2.0.3"
-__all__ = ["MagentaRT2Jax", "MagentaRT2Mlx", "MagentaRT2StdMlxfn"]
+__version__ = "3.0.0"
+__all__ = ["MagentaRTJax", "MagentaRTMlx", "MagentaRTStdMlxfn", "MagentaRTA2AMlxfn"]
 
 
 def __getattr__(name):
-  if name == "MagentaRT2Jax":
+  if name == "MagentaRTJax":
     try:
-      from magenta_rt.jax.system import MagentaRT2System
+      from magenta_rt.jax.system import MagentaRTSystem
     except ImportError as e:
       raise ImportError(
-          "MagentaRT2Jax requires JAX dependencies. "
+          "MagentaRTJax requires JAX dependencies. "
           "Install them with: pip install magenta-rt[jax]"
       ) from e
-    return MagentaRT2System
-  if name == "MagentaRT2Mlx":
+    return MagentaRTSystem
+  if name == "MagentaRTMlx":
     try:
-      from magenta_rt.mlx.system import MagentaRT2System
+      from magenta_rt.mlx.system import MagentaRTSystem
     except ImportError as e:
       raise ImportError(
-          "MagentaRT2Mlx requires MLX dependencies. "
+          "MagentaRTMlx requires MLX dependencies. "
           "Install them with: pip install magenta-rt[mlx]"
       ) from e
-    return MagentaRT2System
-  if name == "MagentaRT2StdMlxfn":
+    return MagentaRTSystem
+  if name == "MagentaRTStdMlxfn":
     try:
-      from magenta_rt.mlx.system import MagentaRT2SystemStdMlxfn
+      from magenta_rt.mlx.system import MagentaRTSystemStdMlxfn
     except ImportError as e:
       raise ImportError(
-          "MagentaRTV2SystemStdMlxfn requires MLX dependencies. "
+          "MagentaRTStdMlxfn requires MLX dependencies. "
           "Install them with: pip install magenta-rt[mlx]"
       ) from e
-    return MagentaRT2SystemStdMlxfn
+    return MagentaRTSystemStdMlxfn
+  if name == "MagentaRTA2AMlxfn":
+    try:
+      from magenta_rt.mlx.system import MagentaRTSystemA2AMlxfn
+    except ImportError as e:
+      raise ImportError(
+          "MagentaRTA2AMlxfn requires MLX dependencies. "
+          "Install them with: pip install magenta-rt[mlx]"
+      ) from e
+    return MagentaRTSystemA2AMlxfn
   raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -36,4 +36,4 @@ points to an incorrect path, unregister the bad one with
 
 1. In **Ableton Live**, go to *Settings → Plug-Ins* and enable **"Use Audio Unit v3"**, then **"Rescan Plug-Ins"**.
 2. Load the MagentaRT instrument on a track.
-3. Click **"Load Model…"** and select the exported model *folder* (e.g. `~/Documents/Magenta/magenta-rt-v2/models/mrt2_base/`).
+3. Click **"Load Model…"** and select the exported model *folder* (e.g. `~/Documents/Magenta/magenta-rt-v3/models/mrt2_base/`).

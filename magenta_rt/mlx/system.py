@@ -23,18 +23,24 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 import sequence_layers.mlx as sl
+from safetensors import safe_open
 
 from . import depthformer
 from . import spectrostream
 from . import model as model_configs
-from .load_weights import load_weights
+from .spectrostream import encode as ss_encode
+from .load_weights import load_weights, quantize_model
 from .. import audio
 from .. import musiccoca
 from .. import paths
 from ..config import (
     DRUM_PIANOROLL,
+    INPUT_SPECTROSTREAM,
     MUSICCOCA,
     PIANOROLL_WITH_ONSETS,
+    ROLE,
+    ROLE_NAMES,
+    SILENT_SPECTROSTREAM_TOKENS,
 )
 
 
@@ -43,8 +49,10 @@ logger = logging.getLogger(__name__)
 NUM_RESERVED_TOKENS = 6
 
 
-def discretize_cfg(value: float, step: float, max_bin: int) -> int:
-  """Map a CFG scale in [-1.0, 7.0] to a discrete conditioning token index.
+def discretize_cfg(
+    value: float, step: float, max_bin: int, min_value: float = -1.0
+) -> int:
+  """Map a CFG scale to a discrete conditioning token index.
 
   Used by the in-process generate path. The exported ``.mlxfn`` bins the same
   scales with the equivalent MLX ops in ``_discretize_cfg_token()``
@@ -55,15 +63,17 @@ def discretize_cfg(value: float, step: float, max_bin: int) -> int:
   differ by one bin.
 
   Args:
-    value: CFG scale; clamped to [-1.0, 7.0].
-    step: Quantization step (0.2 for musiccoca/notes, 1.0 for drums).
-    max_bin: Largest valid token index (40 for musiccoca/notes, 8 for drums).
+    value: CFG scale; clamped to [min_value, min_value + step * max_bin].
+    step: Quantization step (0.2 for musiccoca/notes, 1.0 for drums, TBD for audio).
+    max_bin: Largest valid token index (40 for musiccoca/notes, 8 for drums, TBD for audio).
+    min_value: CFG scale of token 0 (TokensConfig.cfg_min).
 
   Returns:
     Token index in [0, max_bin].
   """
-  clamped = max(-1.0, min(7.0, value))
-  bin_index = int(round((clamped - (-1.0)) / step))
+  max_value = min_value + step * max_bin
+  clamped = max(min_value, min(max_value, value))
+  bin_index = int(round((clamped - min_value) / step))
   return max(0, min(max_bin, bin_index))
 
 
@@ -96,12 +106,12 @@ def convert_from_unique_codes(
   return (tokens - NUM_RESERVED_TOKENS) % codebook_size
 
 
-class MagentaRT2Sampler(sl.SerialCombinatorMixin, sl.Emitting):
+class MagentaRTSampler(sl.SerialCombinatorMixin, sl.Emitting):
   """Streaming system that samples from a depthformer and decodes SpectroStream."""
 
   @dataclasses.dataclass(frozen=True)
   class Config(sl.SequenceLayerConfig):
-    """Config for MagentaRT2Sampler."""
+    """Config for MagentaRTSampler."""
 
     depthformer: depthformer.EncoderDecoder.Config
     spectrostream: spectrostream.SpectroStream.Config
@@ -111,15 +121,11 @@ class MagentaRT2Sampler(sl.SerialCombinatorMixin, sl.Emitting):
 
     # Sampler outputs:
     int16_outputs: bool = True
-    forced_spectrostream_outputs_key: str | None = 'forced_spectrostream_outputs'
-    # When set, the forced_spectrostream_outputs will be transformed from the
-    # raw SpectroStream non-unique values to the depthformer output format.
-    transform_forced_spectrostream_outputs: bool = True
 
     name: str | None = None
 
-    def make(self) -> 'MagentaRT2Sampler':
-      return MagentaRT2Sampler(self)
+    def make(self) -> 'MagentaRTSampler':
+      return MagentaRTSampler(self)
 
   def __init__(self, cfg: Config):
     super().__init__()
@@ -157,7 +163,7 @@ class MagentaRT2Sampler(sl.SerialCombinatorMixin, sl.Emitting):
 
 
 NotesArray = list[int] | np.ndarray
-MagentaRT2State = sl.State
+MagentaRTState = sl.State
 
 
 # ---------------------------------------------------------------------------
@@ -167,15 +173,24 @@ MagentaRT2State = sl.State
 _CHECKPOINT_REGISTRY: dict[str, str] = {
     'mrt2_base': 'mrt2_base.safetensors',
     'mrt2_small': 'mrt2_small.safetensors',
+    'mrt3_base': 'mrt3_base.safetensors',
+}
+
+_MLXFN_REGISTRY: dict[str, str] = {
+    'mrt2_base': 'mrt2_base',
+    'mrt2_small': 'mrt2_small',
+    'mrt3_base': 'mrt3_base',
 }
 
 
-class MagentaRT2System:
-  """A MagentaRT2 streaming system that takes style and notes inputs and generates audio.
+class MagentaRTSystem:
+  """A Magenta RT streaming system that takes inputs (a combination of style,
+ notes, drums, audio) and generates audio. This class needs to be
+ extended for each input configuration.
 
-  Example::
+  Example:
 
-      mrt = MagentaRT2System(size='mrt2_base')
+      mrt = MagentaRTSystem(size='mrt2_base')
       embedding = mrt.embed_style('disco funk')
       wav, state = mrt.generate(style=embedding, frames=25)
   """
@@ -201,9 +216,8 @@ class MagentaRT2System:
       temperature: Sampling temperature.
       top_k: Top-k sampling threshold.
       cfg_scales: Classifier-free guidance scale for the different inputs.
-          Standard models need musiccoca, notes, and drums.
-          Note: The CFG scales don't expand the inference batch but are used
-          as additional conditioning tokens.
+          Standard models need musiccoca, notes, and drums, while A2A models
+          need musiccoca and audio.
       bits: Quantization bit width (4 or 8). None means no quantization.
       quantize_group_size: Group size for quantization. If None, defaults to
           32 for 4-bit and 64 for 8-bit.
@@ -220,7 +234,7 @@ class MagentaRT2System:
         use_unique_codes=False,
     )
     self._sample_rate = int(spectrostream_config.audio_sample_rate)
-    self._sampler = MagentaRT2Sampler.Config(
+    self._sampler = MagentaRTSampler.Config(
         depthformer=depthformer_config,
         spectrostream=spectrostream_config,
         int16_outputs=False,
@@ -248,7 +262,7 @@ class MagentaRT2System:
       if quantize_group_size is None:
         quantize_group_size = 32 if bits == 4 else 64
       logger.info('Quantizing to %d-bit (group_size=%d).', bits, quantize_group_size)
-      nn.quantize(self._sampler, group_size=quantize_group_size, bits=bits)
+      quantize_model(self._sampler, group_size=quantize_group_size, bits=bits)
 
     # --- Sampling defaults ---
     self.temperature = temperature
@@ -326,6 +340,7 @@ class MagentaRT2System:
       conditioning sequences.
     """
     cond_list = []
+    offsets = []
 
     # Merge class defaults with passed overrides
     scales = self.cfg_scales.copy() if self.cfg_scales else {}
@@ -345,7 +360,8 @@ class MagentaRT2System:
           token = discretize_cfg(
             scales.get(scale_key, 3.0),
             cfg.step,
-            cfg.codebook_size - 1
+            cfg.codebook_size - 1,
+            cfg.cfg_min,
           )
           tokens.append(token)
         
@@ -360,11 +376,10 @@ class MagentaRT2System:
           f' got {len(tokens)}'
       )
       cond_list.extend(tokens)
-
-    offset = NUM_RESERVED_TOKENS + 1  # +1 for dropout token
+      offsets.extend([cfg.token_offset] * len(tokens))
 
     # Positive conditioning.
-    cond = np.array(cond_list, dtype=np.int32) + offset
+    cond = np.array(cond_list, dtype=np.int32) + np.array(offsets, dtype=np.int32)
     block = sl.Sequence(
         mx.array(cond.reshape(1, 1, -1), dtype=mx.int32),
         mx.array([[True]], dtype=mx.bool_),
@@ -385,8 +400,8 @@ class MagentaRT2System:
       temperature: float | None = None,
       top_k: int | None = None,
       frames: int = 25,
-      state: MagentaRT2State | None = None,
-  ) -> tuple[audio.Waveform, MagentaRT2State]:
+      state: MagentaRTState | None = None,
+  ) -> tuple[audio.Waveform, MagentaRTState]:
     """Generate audio from style conditioning.
 
     Args:
@@ -477,16 +492,16 @@ class MagentaRT2System:
     return waveform, state
 
 
-class MagentaRT2SystemMlxfn:
-  """A MagentaRT2 system that uses an exported .mlxfn for inference.
+class MagentaRTSystemMlxfn:
+  """A Magenta RT system that uses an exported .mlxfn for inference.
 
-  Equivalent to MagentaRT2System but skips Python model construction,
+  Equivalent to MagentaRTSystem but skips Python model construction,
   weight loading, and quantization — all of that is baked into the .mlxfn
   at export time.
 
   Example::
 
-      mrt = MagentaRT2SystemMlxfn(size='mrt2_base')
+      mrt = MagentaRTSystemStdMlxfn(size='mrt2_base')
       embedding = mrt.embed_style('disco funk')
       wav, state = mrt.generate(style=embedding, frames=25)
   """
@@ -497,36 +512,55 @@ class MagentaRT2SystemMlxfn:
   def __init__(
       self,
       size: str | None = None,
+      mlxfn_name: str | None = None,
       style_model: musiccoca.MusicCoCa | None = None,
       temperature: float = 1.3,
       top_k: int = 40,
       cfg_scales: dict[str, float] | None = None,
+      dad_alpha: float | None = None,
       warmup_steps: int = 5,
   ):
     """Initialise from an exported .mlxfn model directory.
 
     Args:
-      size: Model size, either "mrt2_base" or "mrt2_large".
+      size: Model registry name, e.g. "mrt2_base" or "mrt3_base".
       style_model: MusicCoCa instance for text/audio → embedding. If None,
           a default MusicCoCa is created.
       temperature: Sampling temperature.
       top_k: Top-k sampling threshold.
       cfg_scales: Classifier-free guidance scale for the different inputs.
-          Standard models need musiccoca, notes, and drums.
+          Standard models need musiccoca, notes, and drums, while A2A models
+          need musiccoca and audio.
+      dad_alpha: Per-frame distance-aware dropout alpha for temporal
+          self-attention. Only used by models exported with `--dad-alpha`.
+          If None, the model's `temporal_dropout_alpha` is used.
       warmup_steps: Number of warmup inference steps.
     """
     model_name = size or paths.DEFAULT_MODEL_NAME
-    model_path = paths.models_dir() / model_name
 
-    basename = model_path.name
-    mlxfn_path = str(model_path / f'{basename}.mlxfn')
-    state_path = str(model_path / f'{basename}_state.safetensors')
+    if mlxfn_name is None:
+      if model_name not in _MLXFN_REGISTRY:
+        raise ValueError(
+            f'No .mlxfn export registered for {model_name!r}; known: '
+            f'{sorted(_MLXFN_REGISTRY)}')
+      mlxfn_name = _MLXFN_REGISTRY[model_name]
+    mlxfn_path = str(paths.models_dir() / mlxfn_name / f'{mlxfn_name}.mlxfn')
+    state_path = str(paths.models_dir() / mlxfn_name / f'{mlxfn_name}_state.safetensors')
 
     # --- Load exported function + state ---
     logger.info('Loading mlxfn: %s', mlxfn_path)
     self._fn = mx.import_function(mlxfn_path)
 
     state_dict = mx.load(state_path)
+
+    # --- Read metadata ---
+    try:
+      with safe_open(state_path, framework="numpy") as f:
+        self.metadata = f.metadata() or {}
+    except Exception as e:
+      logger.warning('Could not read metadata from %s: %s', state_path, e)
+      self.metadata = {}
+
     self._initial_state = []
     for i in range(len(state_dict)):
       key = f'state_{i}'
@@ -547,6 +581,9 @@ class MagentaRT2SystemMlxfn:
     # --- Sampling parameters ---
     self.temperature = temperature
     self.top_k = top_k
+    if dad_alpha is None:
+      dad_alpha = getattr(model_instance, 'temporal_dropout_alpha', None)
+    self.dad_alpha = 1.0 if dad_alpha is None else dad_alpha
     self.cfg_scales = cfg_scales or {
         'musiccoca': 3.0,
         'notes': 1.0,
@@ -554,6 +591,11 @@ class MagentaRT2SystemMlxfn:
     }
 
     self._sample_rate = 48_000
+
+    # --- Detect extra outputs from the exported function ---
+    self._output_tokens = self.metadata.get('output_tokens', 'false').lower() == 'true'
+    # Number of non-state outputs: audio is always first; tokens follow if enabled.
+    self._num_extra_outputs = 1 + int(self._output_tokens)
 
     # --- Warm up ---
     self._warmup(warmup_steps)
@@ -572,7 +614,7 @@ class MagentaRT2SystemMlxfn:
     for _ in range(steps):
       outputs = self._fn(args + state)
       mx.eval(outputs)
-      state = list(outputs[1:])
+      state = list(outputs[self._num_extra_outputs:])
     logger.info('Warm-up done (%.1fs).', time.time() - t0)
 
   def embed_style(
@@ -700,7 +742,7 @@ class MagentaRT2SystemMlxfn:
       outputs = self._fn(args + state)
       mx.eval(outputs)
       audio_frames.append(np.array(outputs[0]))  # (1, 2, 1920)
-      state = list(outputs[1:])
+      state = list(outputs[self._num_extra_outputs:])
 
     elapsed = time.time() - t0
     ms_per_step = (elapsed / frames) * 1000
@@ -721,8 +763,8 @@ class MagentaRT2SystemMlxfn:
     return waveform, state
 
 
-class MagentaRT2SystemStdMlxfn(MagentaRT2SystemMlxfn):
-  """Standard MagentaRT2 .mlxfn wrapper (musiccoca, notes, drums)."""
+class MagentaRTSystemStdMlxfn(MagentaRTSystemMlxfn):
+  """Standard Magenta RT .mlxfn wrapper (musiccoca, notes, drums)."""
   def _build_graph_args(
       self,
       cond_array: mx.array,
@@ -735,6 +777,7 @@ class MagentaRT2SystemStdMlxfn(MagentaRT2SystemMlxfn):
     The exported function signature is:
         fn([cond, temperature, top_k, cfg_musiccoca, cfg_notes, cfg_drums,
             neg_musiccoca, neg_notes, forced_tokens, *state])
+    where only the first `signature_num_negative_inputs` negatives are present.
     """
     style_tokens = tokenized.get(MUSICCOCA.key, [])
     notes_tokens = tokenized.get(PIANOROLL_WITH_ONSETS.key, [])
@@ -752,15 +795,242 @@ class MagentaRT2SystemStdMlxfn(MagentaRT2SystemMlxfn):
     cfg_notes = scales.get('notes', 1.0)
     cfg_drums = scales.get('drums', 1.0)
 
-    return [
+    args = [
         cond_array,
         mx.array([temperature]),
         mx.array([top_k], dtype=mx.int32),
         mx.array([cfg_musiccoca]),
         mx.array([cfg_notes]),
         mx.array([cfg_drums]),
-        meg_musiccoca_array,
-        neg_n_array,
-        mx.zeros((1, 0, self._rvq_depth), dtype=mx.int32),  # forced_tokens
+    ]
+    # Negatives follow the export's cfg_keys order: musiccoca, notes.
+    signature_num_negative_inputs = int(self.metadata.get("signature_num_negative_inputs", 2))  # Default 2
+    args.extend([meg_musiccoca_array, neg_n_array][:signature_num_negative_inputs])
+    args.append(mx.full((1, self._rvq_depth), -1, dtype=mx.int32))  # forced_tokens (sentinel = use sampled)
+    return args
+
+
+@dataclasses.dataclass
+class A2AStreamState:
+  """Streaming state carried between `MagentaRTSystemA2AMlxfn.generate` calls."""
+
+  model_state: list[mx.array]
+  # SpectroStream step-encoder state; created on the first waveform input.
+  encoder_state: list[mx.array] | None = None
+  # Input samples (48 kHz stereo) that did not fill a whole frame yet.
+  pending_samples: np.ndarray | None = None
+  # The step encoder emits frame N's tokens at step N + 1, so its first output
+  # is discarded.
+  encoder_primed: bool = False
+  frames_generated: int = 0
+
+
+class MagentaRTSystemA2AMlxfn(MagentaRTSystemMlxfn):
+  """A2A Magenta RT .mlxfn wrapper (musiccoca, audio, role).
+
+  Example::
+
+      mrt = MagentaRTSystemA2AMlxfn(size='mrt3_base')
+      style = mrt.embed_style('flute', use_mapper=True)
+      state = None
+      for chunk in chunks:  # audio.Waveform chunks at 48 kHz
+        wav, state = mrt.generate(chunk, style=style, role='bass', state=state)
+  """
+
+  _encoder: tuple | None = None
+
+  def generate(
+      self,
+      input_audio: audio.Waveform | np.ndarray | None = None,
+      style: musiccoca.StyleEmbedding | np.ndarray | list[int] | None = None,
+      role: str | None = None,
+      cfg_scales: dict[str, float] | None = None,
+      temperature: float | None = None,
+      top_k: int | None = None,
+      frames: int | None = None,
+      style_rvq_levels: int | None = 6,
+      forced_silence_sec: float = 0.0,
+      state: A2AStreamState | None = None,
+  ) -> tuple[audio.Waveform, A2AStreamState]:
+    """Generates accompaniment audio, one 40 ms frame per input frame.
+
+    Args:
+      input_audio: Input to accompany: a 48 kHz `audio.Waveform` (encoded on
+          the fly; any length, leftover samples carry over in `state`), or
+          SpectroStream tokens of shape (num_frames, num_rvq). None generates
+          `frames` frames with the audio input masked.
+      style: MusicCoCa style embedding (e.g. from `embed_style`) or tokens.
+          None masks the style input.
+      role: Target role, one of `config.ROLE_NAMES`. None masks it.
+      cfg_scales: Overrides for the instance CFG scales (musiccoca, audio,
+          role).
+      temperature: Overrides the instance sampling temperature.
+      top_k: Overrides the instance top-k.
+      frames: Number of frames to generate; only valid without `input_audio`.
+      style_rvq_levels: Style RVQ levels to keep (the rest are masked). None
+          keeps all.
+      forced_silence_sec: Output is forced to silence for this long at the
+          start of the stream (counted across calls).
+      state: State from the previous call; None starts a new stream.
+
+    Returns:
+      (waveform, state). The waveform has one 1920-sample frame per input
+      frame. With waveform input, frames lag the input by one frame (40 ms),
+      the step encoder's delay.
+    """
+    state = (A2AStreamState(model_state=list(self._initial_state))
+             if state is None else dataclasses.replace(state))
+    audio_rvq = INPUT_SPECTROSTREAM.rvq_truncation_level
+
+    if input_audio is None:
+      if frames is None:
+        raise ValueError('Pass input_audio or frames.')
+      ss_tokens = np.full((frames, audio_rvq), -1, dtype=np.int64)
+    elif frames is not None:
+      raise ValueError('frames is determined by input_audio; do not pass both.')
+    elif isinstance(input_audio, audio.Waveform):
+      ss_tokens = self._encode_stream(input_audio, state)
+    else:
+      ss_tokens = np.asarray(input_audio)
+
+    conditioning = {
+        MUSICCOCA.key: self._style_tokens(style, style_rvq_levels),
+        ROLE.key: [-1] if role is None else [ROLE_NAMES.index(role)],
+    }
+    forced_frames = int(round(forced_silence_sec * ss_encode.SAMPLE_RATE
+                              / ss_encode.FRAME_SAMPLES))
+    silence = (mx.array(SILENT_SPECTROSTREAM_TOKENS[:self._rvq_depth])
+               + mx.arange(self._rvq_depth) * 1024
+               + NUM_RESERVED_TOKENS)[None]
+
+    audio_frames = []
+    for tokens in ss_tokens:
+      conditioning[INPUT_SPECTROSTREAM.key] = [int(t) for t in tokens[:audio_rvq]]
+      args = self._build_mlxfn_args(conditioning, cfg_scales, temperature, top_k)
+      if state.frames_generated < forced_frames:
+        args[-1] = silence
+      outputs = self._fn(args + state.model_state)
+      mx.eval(outputs)
+      audio_frames.append(np.array(outputs[0]))  # (1, 2, 1920) int16
+      state.model_state = list(outputs[self._num_extra_outputs:])
+      state.frames_generated += 1
+
+    if audio_frames:
+      samples = np.concatenate(audio_frames, axis=-1)[0].T  # (samples, 2)
+    else:
+      samples = np.zeros((0, 2))
+    waveform = audio.Waveform(
+        samples.astype(np.float32) / 32768.0, sample_rate=self._sample_rate,
+    )
+    return waveform, state
+
+  def _style_tokens(self, style, style_rvq_levels: int | None) -> list[int]:
+    """Style embedding or tokens -> MusicCoCa token list with masking."""
+    num_rvq = MUSICCOCA.rvq_truncation_level
+    if style is None:
+      return [-1] * num_rvq
+    if isinstance(style, np.ndarray) and np.issubdtype(style.dtype, np.floating):
+      tokens = self._style_model.tokenize(style).tolist()
+    else:
+      tokens = [int(t) for t in style]
+    tokens = (tokens + [-1] * num_rvq)[:num_rvq]
+    if style_rvq_levels is not None:
+      tokens[style_rvq_levels:] = [-1] * (num_rvq - style_rvq_levels)
+    return tokens
+
+  def _encode_stream(
+      self, wav: audio.Waveform, state: A2AStreamState,
+  ) -> np.ndarray:
+    """Encodes whole frames of `wav` (plus carried-over samples) to input tokens."""
+    if wav.sample_rate != ss_encode.SAMPLE_RATE:
+      raise ValueError(
+          f'input_audio must be {ss_encode.SAMPLE_RATE} Hz, got'
+          f' {wav.sample_rate} Hz; resample the whole track first (e.g. with'
+          ' magenta_rt.mlx.spectrostream.encode.load_audio).'
+      )
+    samples = wav.as_stereo().samples.astype(np.float32)
+    if state.pending_samples is not None:
+      samples = np.concatenate([state.pending_samples, samples])
+    num_frames = samples.shape[0] // ss_encode.FRAME_SAMPLES
+    state.pending_samples = samples[num_frames * ss_encode.FRAME_SAMPLES:]
+
+    if self._encoder is None:
+      self._encoder = ss_encode.load_step_encoder()
+    encoder_fn, initial_state = self._encoder
+    if state.encoder_state is None:
+      state.encoder_state = list(initial_state)
+
+    tokens = []
+    for i in range(num_frames):
+      chunk = samples[i * ss_encode.FRAME_SAMPLES:(i + 1) * ss_encode.FRAME_SAMPLES]
+      codes, state.encoder_state = ss_encode.encode_step(
+          chunk, encoder_fn, state.encoder_state)
+      if state.encoder_primed:
+        tokens.append(codes)
+      else:
+        state.encoder_primed = True
+    audio_rvq = INPUT_SPECTROSTREAM.rvq_truncation_level
+    if not tokens:
+      return np.zeros((0, audio_rvq), dtype=np.int64)
+    return np.stack(tokens)[:, :audio_rvq].astype(np.int64)
+
+  def _build_graph_args(
+      self,
+      cond_array: mx.array,
+      tokenized: dict[str, list[int]],
+      scales: dict[str, float],
+      temperature: float,
+      top_k: int,
+  ) -> list[mx.array]:
+    style_tokens = tokenized.get(MUSICCOCA.key, [])
+    audio_tokens = tokenized.get(INPUT_SPECTROSTREAM.key, [])
+    role_tokens = tokenized.get(ROLE.key, [])
+
+    masked_style = [-1] * len(style_tokens)
+    meg_musiccoca = np.array(masked_style + audio_tokens + role_tokens, dtype=np.int32) + self._TOKEN_OFFSET
+    meg_musiccoca_array = mx.array(meg_musiccoca.reshape(1, 1, -1), dtype=mx.int32)
+
+    masked_audio = [-1] * len(audio_tokens)
+    neg_audio = np.array(style_tokens + masked_audio + role_tokens, dtype=np.int32) + self._TOKEN_OFFSET
+    neg_audio_array = mx.array(neg_audio.reshape(1, 1, -1), dtype=mx.int32)
+
+    cfg_musiccoca = scales.get('musiccoca', 3.0)
+    cfg_audio = scales.get('audio', 1.0)
+    cfg_role = scales.get('role', 2.0)
+
+    args = [
+        cond_array,
+        mx.array([temperature]),
+        mx.array([top_k], dtype=mx.int32),
     ]
 
+    # Handle dad_alpha
+    signature_has_dad_alpha = self.metadata["signature_has_dad_alpha"].lower() == "true"
+    if signature_has_dad_alpha:
+        args.append(mx.array([self.dad_alpha], dtype=mx.float32))
+
+    # Handle scales
+    signature_num_float_scales = int(self.metadata["signature_num_float_scales"])
+
+    if signature_num_float_scales >= 1:
+        args.append(mx.array([cfg_musiccoca]))
+    if signature_num_float_scales >= 2:
+        args.append(mx.array([cfg_audio]))
+    if signature_num_float_scales >= 3:
+        args.append(mx.array([cfg_role]))
+    if signature_num_float_scales >= 4:
+      raise ValueError("Unsupported number of float scales: {}".format(signature_num_float_scales))
+
+    # Handle negatives
+    signature_num_negative_inputs = int(self.metadata["signature_num_negative_inputs"])
+
+    if signature_num_negative_inputs >= 1:
+        args.append(meg_musiccoca_array)
+    if signature_num_negative_inputs >= 2:
+        args.append(neg_audio_array)
+    if signature_num_negative_inputs >= 3:
+        raise ValueError("Unsupported number of negative inputs: {}".format(signature_num_negative_inputs))
+
+    args.append(mx.full((1, self._rvq_depth), -1, dtype=mx.int32))  # forced_tokens (sentinel = use sampled)
+
+    return args

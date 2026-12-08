@@ -33,9 +33,12 @@ def jax():
 @click.option("--top-k", default=40, type=int)
 @click.option("--cfg-musiccoca", default=3.0, type=float)
 @click.option("--cfg-notes", default=1.0, type=float)
+@click.option("--cfg-audio", default=1.0, type=float)
 @click.option("--checkpoint", default=None, type=str, help="Checkpoint filename in checkpoints/ directory.")
+@click.option("--use-a2a/--no-a2a", default=False, help="Use Audio-To-Audio model.")
 def generate(prompt, model, duration, temperature, top_k,
-             cfg_musiccoca, cfg_notes, checkpoint):
+             cfg_musiccoca, cfg_notes, cfg_audio,
+             checkpoint, use_a2a):
     """Generate audio with the JAX backend."""
     from magenta_rt.jax.generate import main as run
 
@@ -47,6 +50,8 @@ def generate(prompt, model, duration, temperature, top_k,
         top_k=top_k,
         cfg_musiccoca=cfg_musiccoca,
         cfg_notes=cfg_notes,
+        cfg_audio=cfg_audio,
         duration=duration,
+        use_a2a=use_a2a,
     )
     run(**kwargs)

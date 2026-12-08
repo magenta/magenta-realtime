@@ -27,347 +27,7 @@
 
 using magentart::core::RealtimeRunner;
 
-// ─── Settings Window Controller ─────────────────────────────────────────────
-// Full settings panel: Model, Generation params, Audio I/O, MIDI sources.
-// Accessible from app menu (Cmd+,) or from the gear icon in the React UI.
-
-@interface JamSettingsController : NSWindowController <NSWindowDelegate>
-@property (nonatomic, strong) AVAudioEngine* audioEngine;
-@property (nonatomic, weak) JamAppController* appController;
-- (void)refreshAll;
-@end
-
-@implementation JamSettingsController {
-    // Generation
-    NSSlider* _temperatureSlider;   NSTextField* _temperatureValue;
-    NSSlider* _topkSlider;          NSTextField* _topkValue;
-
-    NSSlider* _cfgMusicCoCaSlider;  NSTextField* _cfgMusicCoCaValue;
-    NSSlider* _cfgNotesSlider;      NSTextField* _cfgNotesValue;
-    NSSlider* _cfgDrumsSlider;      NSTextField* _cfgDrumsValue;
-    NSSlider* _unmaskWidthSlider;   NSTextField* _unmaskWidthValue;
-    NSSlider* _volumeSlider;        NSTextField* _volumeValue;
-    NSPopUpButton* _bufferSizePopup;
-    NSButton* _muteCheckbox;
-    NSButton* _drumModeCheckbox;
-    // Audio
-    NSTextField* _audioDeviceLabel;
-    NSTextField* _audioSampleRateLabel;
-    NSTextField* _audioBufferSizeLabel;
-}
-
-// ── Helpers for building UI ──
-
-static NSTextField* makeLabel(NSString* text, CGFloat x, CGFloat y, CGFloat w) {
-    NSTextField* label = [NSTextField labelWithString:text];
-    label.frame = NSMakeRect(x, y, w, 16);
-    label.font = [NSFont systemFontOfSize:11];
-    label.textColor = [NSColor secondaryLabelColor];
-    return label;
-}
-
-static NSTextField* makeValue(CGFloat x, CGFloat y) {
-    NSTextField* label = [NSTextField labelWithString:@"—"];
-    label.frame = NSMakeRect(x, y, 50, 16);
-    label.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
-    label.alignment = NSTextAlignmentRight;
-    return label;
-}
-
-static NSSlider* makeSlider(CGFloat x, CGFloat y, CGFloat w, double min, double max, double val, id target, SEL action) {
-    NSSlider* slider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, w, 20)];
-    slider.minValue = min;
-    slider.maxValue = max;
-    slider.doubleValue = val;
-    slider.continuous = YES;
-    slider.target = target;
-    slider.action = action;
-    return slider;
-}
-
-- (instancetype)init {
-    CGFloat W = 480, H = 420;
-    NSRect frame = NSMakeRect(0, 0, W, H);
-    NSWindow* window = [[NSWindow alloc] initWithContentRect:frame
-                                                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
-                                                     backing:NSBackingStoreBuffered
-                                                       defer:NO];
-    window.title = @"Settings";
-    window.releasedWhenClosed = NO;
-
-    self = [super initWithWindow:window];
-    if (!self) return nil;
-    window.delegate = self;
-
-    NSView* c = window.contentView;
-    CGFloat pad = 20, col2 = 110, sliderW = 280, valX = W - 70;
-    CGFloat y = H - 40;
-
-    // ── Generation ──
-    NSTextField* genHeader = [NSTextField labelWithString:@"Generation"];
-    genHeader.font = [NSFont boldSystemFontOfSize:13];
-    genHeader.frame = NSMakeRect(pad, y, 200, 18);
-    [c addSubview:genHeader];
-    y -= 26;
-
-    // Volume
-    [c addSubview:makeLabel(@"Volume (dB)", pad, y, 90)];
-    _volumeSlider = makeSlider(col2, y - 2, sliderW, -60, 12, 0, self, @selector(volumeChanged:));
-    [c addSubview:_volumeSlider];
-    _volumeValue = makeValue(valX, y); [c addSubview:_volumeValue];
-    y -= 26;
-
-    // Temperature
-    [c addSubview:makeLabel(@"Temperature", pad, y, 90)];
-    _temperatureSlider = makeSlider(col2, y - 2, sliderW, 0, 3, kMagentaDefaultTemperature, self, @selector(temperatureChanged:));
-    [c addSubview:_temperatureSlider];
-    _temperatureValue = makeValue(valX, y); [c addSubview:_temperatureValue];
-    y -= 26;
-
-    // Top-K
-    [c addSubview:makeLabel(@"Top-K", pad, y, 90)];
-    _topkSlider = makeSlider(col2, y - 2, sliderW, 1, 1024, kMagentaDefaultTopK, self, @selector(topkChanged:));
-    [c addSubview:_topkSlider];
-    _topkValue = makeValue(valX, y); [c addSubview:_topkValue];
-    y -= 26;
-
-
-
-    // CFG-MusicCoCa
-    [c addSubview:makeLabel(@"CFG-MusicCoCa", pad, y, 90)];
-    _cfgMusicCoCaSlider = makeSlider(col2, y - 2, sliderW, 0, 5, kMagentaDefaultCfgMusicCoCa, self, @selector(cfgMusicCoCaChanged:));
-    [c addSubview:_cfgMusicCoCaSlider];
-    _cfgMusicCoCaValue = makeValue(valX, y); [c addSubview:_cfgMusicCoCaValue];
-    y -= 26;
-
-    // CFG-Notes
-    [c addSubview:makeLabel(@"CFG-Notes", pad, y, 90)];
-    _cfgNotesSlider = makeSlider(col2, y - 2, sliderW, 0, 5, kMagentaDefaultCfgNotes, self, @selector(cfgNotesChanged:));
-    [c addSubview:_cfgNotesSlider];
-    _cfgNotesValue = makeValue(valX, y); [c addSubview:_cfgNotesValue];
-    y -= 26;
-
-    // CFG-Drums
-    [c addSubview:makeLabel(@"CFG-Drums", pad, y, 90)];
-    _cfgDrumsSlider = makeSlider(col2, y - 2, sliderW, 0, 5, 1, self, @selector(cfgDrumsChanged:));
-    [c addSubview:_cfgDrumsSlider];
-    _cfgDrumsValue = makeValue(valX, y); [c addSubview:_cfgDrumsValue];
-    y -= 26;
-
-    // Unmask width
-    [c addSubview:makeLabel(@"Unmask width", pad, y, 90)];
-    _unmaskWidthSlider = makeSlider(col2, y - 2, sliderW, 0, 127, 0, self, @selector(unmaskWidthChanged:));
-    [c addSubview:_unmaskWidthSlider];
-    _unmaskWidthValue = makeValue(valX, y); [c addSubview:_unmaskWidthValue];
-    y -= 30;
-
-    // Buffer size
-    [c addSubview:makeLabel(@"Buffer Size", pad, y + 2, 90)];
-    _bufferSizePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(col2, y, 100, 22) pullsDown:NO];
-    [_bufferSizePopup addItemsWithTitles:@[@"2048", @"4096", @"8192"]];
-    _bufferSizePopup.font = [NSFont systemFontOfSize:11];
-    _bufferSizePopup.target = self;
-    _bufferSizePopup.action = @selector(bufferSizeChanged:);
-    [c addSubview:_bufferSizePopup];
-
-    _muteCheckbox = [NSButton checkboxWithTitle:@"Mute" target:self action:@selector(muteChanged:)];
-    _muteCheckbox.frame = NSMakeRect(col2 + 120, y + 1, 60, 18);
-    _muteCheckbox.font = [NSFont systemFontOfSize:11];
-    [c addSubview:_muteCheckbox];
-
-    _drumModeCheckbox = [NSButton checkboxWithTitle:@"Drum Mode" target:self action:@selector(drumModeChanged:)];
-    _drumModeCheckbox.frame = NSMakeRect(col2 + 190, y + 1, 100, 18);
-    _drumModeCheckbox.font = [NSFont systemFontOfSize:11];
-    [c addSubview:_drumModeCheckbox];
-    y -= 20;
-
-    // Reset defaults
-    NSButton* resetBtn = [NSButton buttonWithTitle:@"Reset Defaults" target:self action:@selector(resetDefaults:)];
-    resetBtn.frame = NSMakeRect(pad, y, 120, 20);
-    resetBtn.bezelStyle = NSBezelStyleInline;
-    resetBtn.font = [NSFont systemFontOfSize:11];
-    [c addSubview:resetBtn];
-    y -= 16;
-
-    NSBox* sep1 = [[NSBox alloc] initWithFrame:NSMakeRect(pad, y, W - 2 * pad, 1)];
-    sep1.boxType = NSBoxSeparator;
-    [c addSubview:sep1];
-    y -= 24;
-
-    // ── Audio Output ──
-    NSTextField* audioHeader = [NSTextField labelWithString:@"Audio Output"];
-    audioHeader.font = [NSFont boldSystemFontOfSize:13];
-    audioHeader.frame = NSMakeRect(pad, y, 200, 18);
-    [c addSubview:audioHeader];
-    y -= 22;
-
-    [c addSubview:makeLabel(@"Device:", pad, y, 55)];
-    _audioDeviceLabel = [NSTextField labelWithString:@"—"];
-    _audioDeviceLabel.frame = NSMakeRect(pad + 60, y, 350, 16);
-    _audioDeviceLabel.font = [NSFont systemFontOfSize:11];
-    [c addSubview:_audioDeviceLabel];
-    y -= 18;
-
-    [c addSubview:makeLabel(@"Sample Rate:", pad, y, 80)];
-    _audioSampleRateLabel = [NSTextField labelWithString:@"—"];
-    _audioSampleRateLabel.frame = NSMakeRect(pad + 85, y, 200, 16);
-    _audioSampleRateLabel.font = [NSFont systemFontOfSize:11];
-    [c addSubview:_audioSampleRateLabel];
-    y -= 18;
-
-    [c addSubview:makeLabel(@"Buffer Size:", pad, y, 80)];
-    _audioBufferSizeLabel = [NSTextField labelWithString:@"—"];
-    _audioBufferSizeLabel.frame = NSMakeRect(pad + 85, y, 200, 16);
-    _audioBufferSizeLabel.font = [NSFont systemFontOfSize:11];
-    [c addSubview:_audioBufferSizeLabel];
-
-    return self;
-}
-
-// ── Show / refresh ──
-
-- (void)showWindow:(id)sender {
-    [self refreshAll];
-    [super showWindow:sender];
-    [self.window center];
-}
-
-- (void)refreshAll {
-    [self refreshParams];
-    [self refreshAudioInfo];
-}
-
-- (void)refreshParams {
-    JamAppController* ctrl = _appController;
-    if (!ctrl) return;
-
-    _temperatureSlider.doubleValue = [ctrl readParamFromEngine:0];
-    _temperatureValue.stringValue = [NSString stringWithFormat:@"%.2f", _temperatureSlider.doubleValue];
-
-    _topkSlider.doubleValue = [ctrl readParamFromEngine:1];
-    _topkValue.stringValue = [NSString stringWithFormat:@"%d", (int)_topkSlider.doubleValue];
-
-
-
-    _cfgMusicCoCaSlider.doubleValue = [ctrl readParamFromEngine:3];
-    _cfgMusicCoCaValue.stringValue = [NSString stringWithFormat:@"%.2f", _cfgMusicCoCaSlider.doubleValue];
-
-    _cfgNotesSlider.doubleValue = [ctrl readParamFromEngine:4];
-    _cfgNotesValue.stringValue = [NSString stringWithFormat:@"%.2f", _cfgNotesSlider.doubleValue];
-
-    _cfgDrumsSlider.doubleValue = [ctrl readParamFromEngine:48];
-    _cfgDrumsValue.stringValue = [NSString stringWithFormat:@"%.2f", _cfgDrumsSlider.doubleValue];
-
-    _unmaskWidthSlider.doubleValue = [ctrl readParamFromEngine:7];
-    _unmaskWidthValue.stringValue = [NSString stringWithFormat:@"%d", (int)_unmaskWidthSlider.doubleValue];
-
-    _volumeSlider.doubleValue = [ctrl readParamFromEngine:5];
-    _volumeValue.stringValue = [NSString stringWithFormat:@"%.1f", _volumeSlider.doubleValue];
-
-    float bufVal = [ctrl readParamFromEngine:8];
-    [_bufferSizePopup selectItemAtIndex:(bufVal < 0.5 ? 0 : (bufVal < 1.5 ? 1 : 2))];
-
-    _muteCheckbox.state = ([ctrl readParamFromEngine:6] > 0.5) ? NSControlStateValueOn : NSControlStateValueOff;
-    _drumModeCheckbox.state = ([ctrl readParamFromEngine:39] > 0.5) ? NSControlStateValueOn : NSControlStateValueOff;
-}
-
-// ── Slider / control actions ──
-
-- (void)temperatureChanged:(NSSlider*)sender {
-    _temperatureValue.stringValue = [NSString stringWithFormat:@"%.2f", sender.doubleValue];
-    [_appController applyParamToEngine:0 value:(float)sender.doubleValue];
-}
-- (void)topkChanged:(NSSlider*)sender {
-    int v = (int)sender.doubleValue;
-    _topkValue.stringValue = [NSString stringWithFormat:@"%d", v];
-    [_appController applyParamToEngine:1 value:(float)v];
-}
-
-- (void)cfgMusicCoCaChanged:(NSSlider*)sender {
-    _cfgMusicCoCaValue.stringValue = [NSString stringWithFormat:@"%.2f", sender.doubleValue];
-    [_appController applyParamToEngine:3 value:(float)sender.doubleValue];
-}
-- (void)cfgNotesChanged:(NSSlider*)sender {
-    _cfgNotesValue.stringValue = [NSString stringWithFormat:@"%.2f", sender.doubleValue];
-    [_appController applyParamToEngine:4 value:(float)sender.doubleValue];
-}
-- (void)cfgDrumsChanged:(NSSlider*)sender {
-    _cfgDrumsValue.stringValue = [NSString stringWithFormat:@"%.2f", sender.doubleValue];
-    [_appController applyParamToEngine:48 value:(float)sender.doubleValue];
-}
-- (void)unmaskWidthChanged:(NSSlider*)sender {
-    int v = (int)sender.doubleValue;
-    _unmaskWidthValue.stringValue = [NSString stringWithFormat:@"%d", v];
-    [_appController applyParamToEngine:7 value:(float)v];
-}
-- (void)volumeChanged:(NSSlider*)sender {
-    _volumeValue.stringValue = [NSString stringWithFormat:@"%.1f", sender.doubleValue];
-    [_appController applyParamToEngine:5 value:(float)sender.doubleValue];
-}
-- (void)bufferSizeChanged:(NSPopUpButton*)sender {
-    [_appController applyParamToEngine:8 value:(float)sender.indexOfSelectedItem];
-}
-- (void)muteChanged:(NSButton*)sender {
-    [_appController applyParamToEngine:6 value:(sender.state == NSControlStateValueOn) ? 1.0f : 0.0f];
-}
-- (void)drumModeChanged:(NSButton*)sender {
-    [_appController applyParamToEngine:39 value:(sender.state == NSControlStateValueOn) ? 1.0f : 0.0f];
-}
-
-- (void)resetDefaults:(id)sender {
-    [MagentaSettings resetDefaultsOnEngine:_appController.engine
-                              prefixString:@"Jam"];
-    [self refreshParams];
-}
-
-// ── Audio info ──
-
-- (void)refreshAudioInfo {
-    if (!_audioEngine) return;
-    AVAudioFormat* outputFormat = [_audioEngine.outputNode outputFormatForBus:0];
-    double sampleRate = outputFormat.sampleRate;
-
-    AudioDeviceID deviceID = 0;
-    UInt32 propSize = sizeof(deviceID);
-    AudioObjectPropertyAddress addr = {
-        kAudioHardwarePropertyDefaultOutputDevice,
-        kAudioObjectPropertyScopeGlobal,
-        kAudioObjectPropertyElementMain
-    };
-    AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &propSize, &deviceID);
-
-    NSString* deviceName = @"Unknown";
-    if (deviceID != 0) {
-        CFStringRef cfName = NULL;
-        propSize = sizeof(cfName);
-        AudioObjectPropertyAddress nameAddr = {
-            kAudioDevicePropertyDeviceNameCFString,
-            kAudioObjectPropertyScopeOutput,
-            kAudioObjectPropertyElementMain
-        };
-        if (AudioObjectGetPropertyData(deviceID, &nameAddr, 0, NULL, &propSize, &cfName) == noErr && cfName) {
-            deviceName = (__bridge_transfer NSString*)cfName;
-        }
-    }
-
-    UInt32 bufferFrames = 0;
-    propSize = sizeof(bufferFrames);
-    AudioObjectPropertyAddress bufAddr = {
-        kAudioDevicePropertyBufferFrameSize,
-        kAudioObjectPropertyScopeOutput,
-        kAudioObjectPropertyElementMain
-    };
-    if (deviceID != 0) {
-        AudioObjectGetPropertyData(deviceID, &bufAddr, 0, NULL, &propSize, &bufferFrames);
-    }
-
-    _audioDeviceLabel.stringValue = deviceName;
-    _audioSampleRateLabel.stringValue = [NSString stringWithFormat:@"%.0f Hz (engine: 48000 Hz)", sampleRate];
-    _audioBufferSizeLabel.stringValue = [NSString stringWithFormat:@"%u frames", (unsigned)bufferFrames];
-}
-@end
-
-// ─── AppDelegate ─────────────────────────────────────────────────────────────
+/// ─── AppDelegate ─────────────────────────────────────────────────────────────
 
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @end
@@ -382,7 +42,6 @@ static NSSlider* makeSlider(CGFloat x, CGFloat y, CGFloat w, double min, double 
     MIDIEndpointRef _midiVirtualDest;
     NSWindow* _window;
     JamAppController* _controller;
-    JamSettingsController* _settingsController;
     BOOL _isPlaying;
     NSMenuItem* _playStopMenuItem;
     std::atomic<float> _gateLevel;
@@ -393,8 +52,8 @@ static NSSlider* makeSlider(CGFloat x, CGFloat y, CGFloat w, double min, double 
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
-    // Initialize ML assets from ~/Documents/Magenta/magenta-rt-v2/resources (centralized path) or saved custom folder.
-    // Model files should be placed in ~/Documents/Magenta/magenta-rt-v2/models/.
+    // Initialize ML assets from ~/Documents/Magenta/magenta-rt-v3/resources (centralized path) or saved custom folder.
+    // Model files should be placed in ~/Documents/Magenta/magenta-rt-v3/models/.
     NSString *customResources = [[NSUserDefaults standardUserDefaults] stringForKey:@"MagentaRT_CustomResourcesPath"];
     std::string resources = customResources ? customResources.UTF8String : magentart::paths::get_resources_dir();
     if (!_engine.init_assets(resources.c_str())) {
@@ -427,6 +86,13 @@ static NSSlider* makeSlider(CGFloat x, CGFloat y, CGFloat w, double min, double 
     _isPlaying = NO;
     _engine.set_bypass(true);
 
+    [self setupAudioEngine];
+    [self setupMIDI];
+    [self setupMenuBar];
+
+    _controller.midiInputPort = _midiInputPort;
+    _controller.connectedSources = [NSMutableSet set];
+
     NSRect frame = NSMakeRect(0, 0, 850, 605);
     _window = [[NSWindow alloc] initWithContentRect:frame
                                            styleMask:NSWindowStyleMaskTitled |
@@ -440,17 +106,6 @@ static NSSlider* makeSlider(CGFloat x, CGFloat y, CGFloat w, double min, double 
     _window.contentViewController = _controller;
     [_window center];
     [_window makeKeyAndOrderFront:nil];
-
-    [self setupAudioEngine];
-    [self setupMIDI];
-    [self setupMenuBar];
-
-    _controller.midiInputPort = _midiInputPort;
-    _controller.connectedSources = [NSMutableSet set];
-
-    _settingsController = [[JamSettingsController alloc] init];
-    _settingsController.audioEngine = _audioEngine;
-    _settingsController.appController = _controller;
 
     [self autoLoadModel];
 }
@@ -726,10 +381,8 @@ static NSSlider* makeSlider(CGFloat x, CGFloat y, CGFloat w, double min, double 
 // ─── Auto-load model ─────────────────────────────────────────────────────────
 
 - (void)autoLoadModel {
-    NSString* modelPath = [[NSUserDefaults standardUserDefaults] stringForKey:@"Jam_ModelPath"];
+    NSString* modelPath = [_controller startupModelPath];
     if (!modelPath) return;
-
-    if (![[NSFileManager defaultManager] fileExistsAtPath:modelPath]) return;
 
     NSLog(@"Jam: Auto-loading model from %@", modelPath);
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{

@@ -1,6 +1,6 @@
 # Overview
 
-Magenta RealTime 2 ships a bundle of native apps, plugins, and extensions built on the same portable C++ inference engine (`magentart::core`).
+Magenta RealTime ships a bundle of native apps, plugins, and extensions built on the same portable C++ inference engine (`magentart::core`).
 
 ### [Jam (App)](jam_app.md), try this first!
 An easy way to jump straight into playing and jamming with the model, packed with presets. Runs as a self-contained standalone app.
@@ -10,6 +10,9 @@ Mix and mash prompts on a 2D surface and let your ideas collide to create new ge
 
 ### [MRT2 (Plugin & App)](audio_unit_plugin.md)
 DAW integration and raw access to the MRT2 model itself for maximum control. Ships as both an AUv3 instrument plugin and a [Standalone app](standalone_app.md).
+
+### [Hello A2A](hello_a2a.md)
+Real-time audio processing application demonstrating waveform alignment and latency compensation.
 
 ### Creative Coding (Extensions)
 Extensions for popular creative coding environments, giving you the tools to quickly build your own experiences:
@@ -44,12 +47,13 @@ cmake . -B build
 cmake --build build --target <deploy-target> -j10
 ```
 
-| App               | Deploy target            | Deployed to                          |
-|-------------------|--------------------------|--------------------------------------|
-| Audio Unit plugin | `deploy_mrt2_au`         | `~/Applications/MRT2 (AU).app`       |
-| Standalone        | `deploy_mrt2_standalone` | `~/Applications/MRT2.app`            |
-| Jam               | `deploy_mrt2_jam`        | `~/Applications/MRT2 - Jam.app`      |
-| Collider          | `deploy_mrt2_collider`   | `~/Applications/MRT2 - Collider.app` |
+| App               | Deploy target            | Deployed to                           |
+|-------------------|--------------------------|---------------------------------------|
+| Audio Unit plugin | `deploy_mrt2_au`         | `~/Applications/MRT2 (AU).app`        |
+| Standalone        | `deploy_mrt2_standalone` | `~/Applications/MRT2.app`             |
+| Jam               | `deploy_mrt2_jam`        | `~/Applications/MRT2 - Jam.app`       |
+| Collider          | `deploy_mrt2_collider`   | `~/Applications/MRT2 - Collider.app`  |
+| Hello A2A         | `deploy_mrt3_hello_a2a`  | `~/Applications/MRT3 - Hello A2A.app` |
 
 Each `deploy_*` target signs the bundle with an ad-hoc signature
 (`CODESIGN_IDENTITY=-`), which is fine on your own machine. To run a build on

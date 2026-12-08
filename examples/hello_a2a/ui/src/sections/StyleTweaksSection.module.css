@@ -1,0 +1,110 @@
+.section {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+}
+
+.info {
+  display: flex;
+  font-size: 14px;
+  cursor: help;
+}
+
+.wheels {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto auto;
+  align-items: center;
+  align-self: stretch;
+  gap: 8px;
+}
+
+.label {
+  margin-right: 4px;
+}
+
+/* The bevel's dark bottom rim makes the face read 1px high, so the bottom
+   padding centres icons on the face rather than the box. */
+.step {
+  width: 28px;
+  height: 28px;
+  padding-bottom: 2px;
+  border-radius: 50%;
+}
+
+/* The recess the drum sits in, with a light lip below. */
+.drum {
+  box-sizing: border-box;
+  height: 32px;
+  padding: 1.5px 0;
+  border-radius: 16px;
+  background: #080808;
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.065);
+}
+
+/* The overlay's stops turn the flat face into the design's colours (#5b5b5b
+   at the middle, #4a4a4a, #2e2e2e, #060606 at the ends) and shade the numbers
+   with it. More stops show as streaks. */
+.face {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  height: 100%;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #5b5b5b;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+
+  > span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  > span:not(:nth-child(2)) {
+    opacity: 0.6;
+  }
+
+  > span:nth-child(2) {
+    border-inline: 2px solid #080808;
+  }
+
+  /* Padding on the outside pulls each centre in toward the middle number. */
+  > span:first-child {
+    padding-left: 10px;
+  }
+
+  > span:last-child {
+    padding-right: 10px;
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      to right,
+      rgb(0 0 0 / 0.934),
+      rgb(0 0 0 / 0.495) 15.6%,
+      rgb(0 0 0 / 0.187) 33.8%,
+      transparent 50%,
+      rgb(0 0 0 / 0.187) 66.2%,
+      rgb(0 0 0 / 0.495) 84.4%,
+      rgb(0 0 0 / 0.934)
+    );
+    pointer-events: none;
+  }
+}

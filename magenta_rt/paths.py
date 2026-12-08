@@ -14,7 +14,7 @@
 
 """Centralized path resolution for Magenta RT.
 
-All paths resolve under MAGENTA_HOME/magenta-rt-v2 (where MAGENTA_HOME defaults to ~/Documents/Magenta).
+All paths resolve under MAGENTA_HOME/magenta-rt-v3 (where MAGENTA_HOME defaults to ~/Documents/Magenta).
 Override with the MAGENTA_HOME environment variable.
 """
 
@@ -27,15 +27,15 @@ from typing import Union
 _MAGENTA_BASE = pathlib.Path(
     os.environ.get("MAGENTA_HOME", pathlib.Path.home() / "Documents" / "Magenta")
 )
-_MAGENTA_HOME = _MAGENTA_BASE / "magenta-rt-v2"
+_MAGENTA_HOME = _MAGENTA_BASE / "magenta-rt-v3"
 
-# Default model directory name (under ~/Documents/Magenta/magenta-rt-v2/models/).
+# Default model directory name (under ~/Documents/Magenta/magenta-rt-v3/models/).
 DEFAULT_MODEL_NAME = "mrt2_base"
 DEFAULT_CHECKPOINT = "mrt2_base.safetensors"
 
 
 def magenta_home() -> pathlib.Path:
-    """Returns the magenta home directory (default: ~/Documents/Magenta/magenta-rt-v2)."""
+    """Returns the magenta home directory (default: ~/Documents/Magenta/magenta-rt-v3)."""
     return _MAGENTA_HOME
 
 
@@ -53,39 +53,39 @@ def set_magenta_home(path: Union[pathlib.Path, str]) -> None:
 
 
 def resources_dir() -> pathlib.Path:
-    """~/Documents/Magenta/magenta-rt-v2/resources — shared resource files (musiccoca, spectrostream)."""
+    """~/Documents/Magenta/magenta-rt-v3/resources — shared resource files (musiccoca, spectrostream)."""
     return _MAGENTA_HOME / "resources"
 
 
 def musiccoca_dir() -> pathlib.Path:
-    """~/Documents/Magenta/magenta-rt-v2/resources/musiccoca — MusicCoCa TFLite models."""
+    """~/Documents/Magenta/magenta-rt-v3/resources/musiccoca — MusicCoCa TFLite models."""
     return resources_dir() / "musiccoca"
 
 
 def spectrostream_dir() -> pathlib.Path:
-    """~/Documents/Magenta/magenta-rt-v2/resources/spectrostream — SpectroStream weights."""
+    """~/Documents/Magenta/magenta-rt-v3/resources/spectrostream — SpectroStream weights."""
     return resources_dir() / "spectrostream"
 
 
 def models_dir() -> pathlib.Path:
-    """~/Documents/Magenta/magenta-rt-v2/models — exported .mlxfn model directories."""
+    """~/Documents/Magenta/magenta-rt-v3/models — exported .mlxfn model directories."""
     return _MAGENTA_HOME / "models"
 
 
 def default_model_dir() -> pathlib.Path:
-    """~/Documents/Magenta/magenta-rt-v2/models/<DEFAULT_MODEL_NAME> — the default model to load."""
+    """~/Documents/Magenta/magenta-rt-v3/models/<DEFAULT_MODEL_NAME> — the default model to load."""
     return models_dir() / DEFAULT_MODEL_NAME
 
 
 def outputs_dir() -> pathlib.Path:
-    """~/Documents/Magenta/magenta-rt-v2/outputs — generation and export outputs."""
+    """~/Documents/Magenta/magenta-rt-v3/outputs — generation and export outputs."""
     d = _MAGENTA_HOME / "outputs"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def checkpoints_dir() -> pathlib.Path:
-    """~/Documents/Magenta/magenta-rt-v2/checkpoints — full safetensors from Linen models."""
+    """~/Documents/Magenta/magenta-rt-v3/checkpoints — full safetensors from Linen models."""
     d = _MAGENTA_HOME / "checkpoints"
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -94,7 +94,7 @@ def checkpoints_dir() -> pathlib.Path:
 def resolve_checkpoint(filename: str) -> pathlib.Path:
     """Resolve a checkpoint file path.
 
-    First check if literal filepath exists; fallback to ~/Documents/Magenta/magenta-rt-v2/checkpoints/<filename>.
+    First check if literal filepath exists; fallback to ~/Documents/Magenta/magenta-rt-v3/checkpoints/<filename>.
 
     Args:
         filename: Checkpoint filename ending in `.safetensors`
@@ -107,14 +107,14 @@ def resolve_checkpoint(filename: str) -> pathlib.Path:
     return checkpoints_dir() / filename
 
 # ---------------------------------------------------------------------------
-# Path resolution without fallbacks — everything in ~/Documents/Magenta/magenta-rt-v2)
+# Path resolution without fallbacks — everything in ~/Documents/Magenta/magenta-rt-v3)
 # ---------------------------------------------------------------------------
 
 def resolve_encoder_weights() -> pathlib.Path:
-    """Returns ~/Documents/Magenta/magenta-rt-v2/resources/spectrostream/encoder.safetensors."""
+    """Returns ~/Documents/Magenta/magenta-rt-v3/resources/spectrostream/encoder.safetensors."""
     return spectrostream_dir() / "encoder.safetensors"
 
 
 def resolve_decoder_weights() -> pathlib.Path:
-    """Returns ~/Documents/Magenta/magenta-rt-v2/resources/spectrostream/decoder.safetensors."""
+    """Returns ~/Documents/Magenta/magenta-rt-v3/resources/spectrostream/decoder.safetensors."""
     return spectrostream_dir() / "decoder.safetensors"

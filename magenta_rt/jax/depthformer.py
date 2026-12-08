@@ -47,8 +47,10 @@ CLASSIFIER_FREE_GUIDANCE_SCALE_CONSTANT = 'classifier_free_guidance_scale'
 CLASSIFIER_FREE_GUIDANCE_NEGATIVE_CONSTANT = 'classifier_free_guidance_negative'
 PRNG_KEY_CONSTANT = 'prng_key'
 MAX_LENGTH_CONSTANT = 'max_length'
+FORCED_OUTPUT_CONSTANT = 'forced_output'
+_USE_SAMPLED_OUTPUT_VALUE = -1
 
-# TODO(kehanghan): upstream this to sequence_layers.jax.typing.
+# TODO: upstream this to sequence_layers.jax.typing.
 PRNGKeyBatch = (
     jaxtyping.Key[jax.Array, '*B']
     | jaxtyping.UInt32[jax.Array, '*B 2']
@@ -279,8 +281,7 @@ def _sample_categorical_with_temperature(
     # logits.
     if top_k is not None:
       # Apply top-k filtering.
-      # TODO(kehanghan): use jax.lax.top_k(logits, topk) instead of sorting?
-      # eg: third_party/deepmind/lyria_live/internal/odml/pipeline/python/lm.py
+      # TODO: use jax.lax.top_k(logits, topk) instead of sorting?
       k = jnp.clip(top_k, 1, logits.shape[-1])
       sorted_logits = jax.lax.sort(logits, dimension=-1, is_stable=False)
       kth_logit = jnp.take_along_axis(sorted_logits, -k, axis=-1)
@@ -416,6 +417,9 @@ class MultivariateDecoder(sl.Emitting):
       num_reserved_tokens: The number of reserved tokens (e.g., SOS, padding).
       codebook_size: The size of the codebook for the output tokens.
       num_codebooks: The number of vector quantization (RVQ) layers used.
+      forced_output_use_sample_id: Sentinel value in the `forced_output`
+        constant indicating that the sampled value should be used instead of a
+        forced value at that (batch, codebook) location.
       name: Optional name for the layer.
     """
 
@@ -429,6 +433,9 @@ class MultivariateDecoder(sl.Emitting):
     num_codebooks: int
 
     soft_cap_logits: float | None = None
+    # When found in forced_output, indicates to use the sampled value instead
+    # of the forced value at that (batch, code) location.
+    forced_output_use_sample_id: int = _USE_SAMPLED_OUTPUT_VALUE
     name: str | None = None
 
     def make(self):
@@ -614,6 +621,19 @@ class MultivariateDecoder(sl.Emitting):
     constants = constants or dict()
     # embedded_frame has shape (B, 1, Q, D)
     batch_size, _, _ = previous_frame.shape
+
+    # Extract forced output from constants.
+    forced_output = constants.get(FORCED_OUTPUT_CONSTANT, None)
+    if forced_output is not None:
+      if isinstance(forced_output, sl.Sequence):
+        # Handle sl.Sequence with length-1 time dimension.
+        assert forced_output.ndim == 3 and forced_output.shape[1] == 1
+        forced_output = forced_output.values[:, 0, :]
+      assert forced_output.shape == (batch_size, self.config.num_codebooks), (
+          f'Expected {forced_output.shape=} to match'
+          f' {(batch_size, self.config.num_codebooks)=}'
+      )
+
     embedded_frame: sl.Sequence = self.embedder(
         previous_frame, training=training
     )
@@ -663,66 +683,6 @@ class MultivariateDecoder(sl.Emitting):
           cfg_scale_batches, axis=1
       ).flatten()
 
-    def _sample_from_logits(
-        logits: jax.Array,
-        rng: jax.Array,
-        rvq_index: int,
-        temperature: float,
-        top_k: int,
-        cfg_scale: jax.Array | None,
-    ) -> jax.Array:
-      """Samples a token from logits, masking invalid tokens for the current RVQ layer.
-
-      Args:
-        logits: The logits from the depth body step.
-        rng: The RNG key for sampling.
-        rvq_index: The index of the current RVQ layer.
-        temperature: The temperature for sampling.
-        top_k: The top-k for sampling.
-        cfg_scale: The scale for classifier-free guidance.
-
-      Returns:
-        The sampled token index.
-      """
-
-      if cfg_scale is not None:
-        assert cfg_scale.shape[0] == 1, 'only 1 cfg scale supported'
-        pos_logits = logits[::2]
-        neg_logits = logits[1::2]
-        logits = neg_logits + cfg_scale * (pos_logits - neg_logits)
-
-      num_embeddings = logits.shape[-1]
-      min_valid_value = (
-          self.config.num_reserved_tokens
-          + rvq_index * self.config.codebook_size
-      )
-      max_valid_value = min_valid_value + self.config.codebook_size
-
-      indices = jnp.arange(num_embeddings)
-      mask = jnp.logical_and(
-          indices >= min_valid_value, indices < max_valid_value
-      )
-      mask = jnp.where(mask, 0.0, -float('inf'))
-
-      logits = logits.astype(jnp.float32)
-      logits = logits + mask
-      logits = logits / temperature
-
-      if top_k is not None:
-        sorted_logits = jax.lax.sort(logits, is_stable=True)
-        min_logits_val = sorted_logits[..., -top_k][..., None]
-        logits = jnp.where(logits < min_logits_val, -float('inf'), logits)
-
-      logits = jax.nn.log_softmax(logits, axis=-1)
-      logits = logits + random.gumbel(rng, logits.shape)
-      sample = jnp.argmax(logits, axis=-1)
-
-      if cfg_scale is not None:
-        assert cfg_scale.shape[0] == 1, 'only 1 cfg scale supported'
-        sample = sample.repeat(repeats=2, axis=0)
-
-      return sample
-
     for rvq_index in range(self.config.num_codebooks):
       logits, depth_state = self.depth_body.step(
           depth_inputs,
@@ -739,14 +699,7 @@ class MultivariateDecoder(sl.Emitting):
 
       # Perform sampling in float32 for improved stability.
       logits = logits.apply_values_masked(lambda v: v.astype(jnp.float32))
-      # depth_sample = logits.apply_values(
-      #     _sample_from_logits,
-      #     rng=next(rngs),
-      #     rvq_index=rvq_index,
-      #     temperature=constants.get('temperature', [1.0])[0],
-      #     top_k=constants.get('top_k', [None])[0],
-      #     cfg_scale=constants.get('cfg', None),
-      # )
+
       min_valid_value = (
           self.config.num_reserved_tokens
           + rvq_index * self.config.codebook_size
@@ -762,6 +715,18 @@ class MultivariateDecoder(sl.Emitting):
           classifier_free_guidance_arity=classifier_free_guidance_arity,
           valid_range=(min_valid_value, max_valid_value),
       )
+
+      # Apply forced output override.
+      if forced_output is not None:
+        forced_output_i = forced_output[:, rvq_index : rvq_index + 1]
+        depth_sample = depth_sample.apply_values(
+            lambda v, foi=forced_output_i: jnp.where(
+                foi == self.config.forced_output_use_sample_id,
+                v,
+                foi,
+            )
+        ).mask_invalid()
+
       rng = jax.vmap(random.fold_in)(rng, step)
       self.sow("intermediates", "depth_samples", depth_sample.values)
       depth_samples.append(depth_sample.values)
@@ -1064,9 +1029,9 @@ class StreamingEncoderDecoderSampler(sl.SequenceLayer):
       if not classifier_free_guidance_negatives:
         logging.warning(
             'Classifier free guidance scale(s) specified, but negative(s) not'
-            ' specified; using zeros as negatives.'
+            ' specified; using -1 as negatives.'
         )
-        x_neg = [sl.Sequence(values=jnp.zeros_like(x), mask=x.mask)] * len(
+        x_neg = [sl.Sequence(values=jnp.full_like(x, -1), mask=x.mask)] * len(
             classifier_free_guidance_scales
         )
       else:

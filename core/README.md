@@ -1,6 +1,6 @@
 # magentart::core
 
-Portable C++ inference library for the Magenta RealTime 2 model. Static
+Portable C++ inference library for the Magenta RealTime model. Static
 library, zero Objective-C coupling, ~180 KB of code that pulls in MLX, TFLite,
 and SentencePiece at link time.
 
@@ -30,7 +30,7 @@ core/
 Either pull the whole repo in and `add_subdirectory`:
 
 ```cmake
-add_subdirectory(path/to/magenta-rt-v2)   # configures MLX/TFLite/SentencePiece
+add_subdirectory(path/to/magenta-realtime)   # configures MLX/TFLite/SentencePiece
 target_link_libraries(my_app PRIVATE magentart::core)
 ```
 

@@ -18,29 +18,25 @@ import dataclasses
 from typing import Callable, Literal, Protocol, Sequence
 
 from mlx import nn
-import flax.linen as flax_nn
 import mlx.core as mx
 import numpy as np
 import sequence_layers.mlx as sl
+
+from magenta_rt.config import DROPOUT_ALPHA_CONSTANT
 
 
 NormType = Literal['rms_normalization', 'layer_normalization']
 NormPolicy = Literal['primer_hybrid']
 
-stacked_attention_input_projection_init = flax_nn.initializers.variance_scaling(
-    1.0,
-    'fan_in',
-    'truncated_normal',
-    in_axis=-4,
-    out_axis=(-2, -1),
-    batch_axis=(-3,),
+stacked_attention_input_projection_init = sl.initializers.variance_scaling(
+    1.0, 'fan_in', 'truncated_normal'
 )
 
-attention_input_projection_init = flax_nn.initializers.variance_scaling(
-    1.0, 'fan_in', 'truncated_normal', in_axis=-3, out_axis=(-2, -1)
+attention_input_projection_init = sl.initializers.variance_scaling(
+    1.0, 'fan_in', 'truncated_normal'
 )
 
-attention_output_projection_kernel_init = flax_nn.initializers.variance_scaling(
+attention_output_projection_kernel_init = sl.initializers.variance_scaling(
     1.0,
     'fan_in',
     'truncated_normal',
@@ -48,11 +44,128 @@ attention_output_projection_kernel_init = flax_nn.initializers.variance_scaling(
     out_axis=-3,
 )
 
-dense_kernel_init = flax_nn.initializers.variance_scaling(
+dense_kernel_init = sl.initializers.variance_scaling(
     1.0, 'fan_in', 'truncated_normal'
 )
 
 LEVEL_AXIS = -2
+
+
+class DistanceAwareDropout(sl.Dropout):
+  """Dropout where the drop rate increases with query-key distance.
+
+  Designed for local self-attention, where x has shape
+  [..., query_time, key_time]. At training time, applies stochastic
+  dropout with position-dependent keep probability. At eval time,
+  optionally applies deterministic soft weighting.
+
+  The keep probability for a query-key pair at distance d is:
+    keep_prob = 1.0 - max(0, max_rate - alpha^d)
+
+  where max_rate is the configured dropout rate and alpha controls how
+  quickly the drop probability increases with distance.
+  """
+
+  @dataclasses.dataclass(frozen=True)
+  class Config(sl.Dropout.Config):
+    """Configuration for DistanceAwareDropout.
+
+    Attributes:
+      rate: Maximum dropout rate, approached at large distances.
+      alpha: Per-frame exponential decay base in (0, 1). The dropout rate at
+        distance d is `rate - alpha^d`. Values close to 1 mean the dropout rate
+        increases slowly with distance; values close to 0 mean it increases
+        quickly (nearly full dropout even at short distances).
+      eval_weighting: Whether to apply deterministic soft weighting at eval.
+        Defaults to True.
+      eval_renormalize: Whether to renormalize after soft weighting so that
+        attention weights still sum to 1. Defaults to False.
+    """
+
+    alpha: float = 0.9
+    eval_weighting: bool = True
+    eval_renormalize: bool = False
+
+    def make(self) -> 'DistanceAwareDropout':
+      return DistanceAwareDropout(self)
+
+  def __init__(self, config: Config):
+    super().__init__(config)
+
+  def _compute_keep_prob(
+      self, q_dim: int, k_dim: int, alpha: float | mx.array
+  ) -> mx.array:
+    """Computes position-dependent keep probabilities.
+
+    Args:
+      q_dim: Number of query positions.
+      k_dim: Number of key positions.
+      alpha: Per-frame exponential decay base (float or scalar array).
+
+    Returns:
+      A [q_dim, k_dim] array of keep probabilities.
+    """
+    kq_delta = k_dim - q_dim
+    q_pos = mx.arange(q_dim).reshape(-1, 1)
+    k_pos = mx.arange(k_dim).reshape(1, -1)
+    distance = mx.abs(q_pos - (k_pos - kq_delta))
+    rate = self.config.rate - mx.power(alpha, distance)
+    return 1.0 - mx.maximum(mx.array(0.0), rate)
+
+  def apply_dropout(
+      self, x: mx.array, training: bool = False, constants=None
+  ) -> mx.array:
+    """Applies distance-aware dropout to attention probabilities.
+
+    This is inference-only: applies deterministic soft weighting based on
+    position-dependent keep probabilities when eval_weighting is enabled.
+
+    Args:
+      x: Attention probabilities with shape [..., query_time, key_time].
+      training: Whether dropout is called in training mode (unused; MLX
+        DistanceAwareDropout is inference-only).
+      constants: Optional layer constants. If it contains
+        `DROPOUT_ALPHA_CONSTANT`, that per-frame alpha (a scalar, or a [B]
+        array with one value per batch row, e.g. repeated by CFG) is used
+        instead of the configured alpha.
+
+    Returns:
+      The dropout-modified attention probabilities.
+    """
+    del training
+    if self.config.rate == 0.0:
+      return x
+
+    alpha = self.config.alpha
+    runtime_alpha = (constants or {}).get(DROPOUT_ALPHA_CONSTANT)
+    if runtime_alpha is not None:
+      alpha = mx.array(runtime_alpha).astype(mx.float32)
+      if alpha.ndim > 1 or alpha.size not in (1, x.shape[0]):
+        raise ValueError(
+            f'{DROPOUT_ALPHA_CONSTANT} must be a scalar or have shape'
+            f' [1] or [{x.shape[0]}] (batch), got {alpha.shape}.'
+        )
+      if alpha.ndim == 1:
+        # [B] -> [B, 1, ..., 1] so it broadcasts over the leading batch axis.
+        alpha = alpha.reshape((-1,) + (1,) * (x.ndim - 1))
+    if alpha is None:
+      raise ValueError('alpha must be specified for DistanceAwareDropout.')
+
+    if x.ndim < 2:
+      raise ValueError(
+          'Expected attention probabilities with at least 2 dimensions, got'
+          f' shape {x.shape}.'
+      )
+
+    keep_prob = self._compute_keep_prob(x.shape[-2], x.shape[-1], alpha)
+
+    # Inference: deterministic soft weighting.
+    if self.config.eval_weighting:
+      weighted = x * keep_prob
+      if self.config.eval_renormalize:
+        weighted = weighted / (weighted.sum(axis=-1, keepdims=True) + 1e-12)
+      return weighted
+    return x
 
 
 class ReductionFn(Protocol):
@@ -119,7 +232,9 @@ class MultiChannelEmbedding(sl.Stateless):
     compute_dtype: sl.DType | None = None
     param_dtype: sl.DType = mx.float32
     # By default, initialize embeddings to have a norm of 1.
-    embedding_init: flax_nn.initializers.Initializer = flax_nn.linear.default_embed_init
+    embedding_init: Callable[..., mx.array] = sl.initializers.variance_scaling(
+        1.0, 'fan_in', 'normal', out_axis=0
+    )
     round_num_embeddings_to_multiple_of_128: bool = True
     name: str | None = None
 
@@ -222,6 +337,45 @@ class MultiChannelEmbedding(sl.Stateless):
     if self.config.reduction_fn is not None:
       y = y.apply_values_masked(self.config.reduction_fn, axis=LEVEL_AXIS)
     return y
+
+
+class Fp32LayerNormalization(sl.LayerNormalization):
+  """LayerNormalization running normalization and affine transform in float32.
+
+  Matches ``mlx.nn.LayerNorm`` on float32-cast inputs when
+  ``reductions_in_at_least_fp32`` is enabled, casting back to the input dtype
+  after scale and bias are applied.
+  """
+
+  @dataclasses.dataclass(frozen=True)
+  class Config(sl.LayerNormalization.Config):
+
+    def make(self) -> 'Fp32LayerNormalization':
+      return Fp32LayerNormalization(self)
+
+  @sl.check_layer
+  def layer(self, x, *, training: bool, constants=None):
+    self._build(x.channel_spec, constants=constants)
+    is_last_axis = self.config.axis in (
+        -1,
+        x.ndim - 1,
+        (-1,),
+        (x.ndim - 1,),
+    )
+    if (
+        not training
+        and self.config.reductions_in_at_least_fp32
+        and self.config.epsilon > 0
+        and is_last_axis
+    ):
+      x_f32 = x.values.astype(mx.float32)
+      weight = self.scale if self.config.use_scale else None
+      bias = self.bias if self.config.use_bias else None
+      y = mx.fast.layer_norm(
+          x_f32, weight, bias, self.config.epsilon
+      ).astype(x.dtype)
+      return sl.Sequence(y, x.mask)
+    return super().layer(x, training=training, constants=constants)
 
 
 def get_pre_and_post_norm(
@@ -414,6 +568,11 @@ class SLSelfAttention(sl.SequenceLayerConfig):
   # If defined, the dropout rate to use for self-attention probabilities.
   # Otherwise, dropout_rate is used.
   attention_dropout_rate: float | None = None
+  # Per-frame exponential decay base for distance-aware attention dropout.
+  # Controls how quickly dropout rate increases with query-key distance:
+  # drop_rate(d) = rate - alpha^d. Values close to 1 = slow increase,
+  # close to 0 = fast increase. If None, standard dropout is used.
+  distance_aware_dropout_alpha: float | None = None
   # An optional name for the layer.
   name: str | None = 'self_attention'
 
@@ -454,6 +613,14 @@ class SLSelfAttention(sl.SequenceLayerConfig):
 
     if self.use_local_attention:
       block_size = max(1, self.max_past_horizon, self.max_future_horizon)
+      dropout_config = None
+      if self.distance_aware_dropout_alpha is not None:
+        dropout_config = DistanceAwareDropout.Config(
+            rate=attention_dropout_rate,
+            alpha=self.distance_aware_dropout_alpha,
+            broadcast_dims=(2,) if self.broadcast_dropout_across_time else (),
+            name='attention_probabilities_dropout',
+        )
       self_attention = sl.LocalDotProductSelfAttention.Config(
           units_per_head=self.units_per_head,
           num_heads=self.num_heads,
@@ -467,6 +634,7 @@ class SLSelfAttention(sl.SequenceLayerConfig):
           attention_logits_soft_cap=self.logits_soft_cap,
           per_dim_scale=self.per_dim_scale,
           attention_probabilities_dropout_rate=attention_dropout_rate,
+          experimental_attention_probabilities_dropout_config=dropout_config,
           broadcast_dropout_across_queries=self.broadcast_dropout_across_time,
           input_projection=input_projection,
           zero_fully_masked=self.zero_fully_masked,
@@ -475,6 +643,7 @@ class SLSelfAttention(sl.SequenceLayerConfig):
           num_sink_embeddings=self.num_sink_embeddings,
           use_sink_scalars=self.use_sink_scalars,
           use_kv_cache_ringbuffer=self.use_kv_cache_ringbuffer,
+          _legacy_numerics=True,
           name='attention',
       )
     else:
@@ -498,6 +667,7 @@ class SLSelfAttention(sl.SequenceLayerConfig):
           num_sink_embeddings=self.num_sink_embeddings,
           use_sink_scalars=self.use_sink_scalars,
           use_kv_cache_ringbuffer=self.use_kv_cache_ringbuffer,
+          _legacy_numerics=True,
           name='attention',
       )
 
@@ -508,7 +678,7 @@ class SLSelfAttention(sl.SequenceLayerConfig):
             sl.EinsumDense.Config(
                 '...nh,dnh->...d',
                 [self.model_dimension],
-                bias_axes='d' if self.use_bias else None,
+                bias_axes='d' if self.use_bias else '',
                 compute_dtype=self.compute_dtype,
                 param_dtype=self.param_dtype,
                 name='output_projection',
@@ -530,7 +700,7 @@ class SLSelfAttention(sl.SequenceLayerConfig):
             )
         ],
         name=self.name,
-    ).make(backend="mlx")
+    ).make()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -657,7 +827,7 @@ class SLStreamingCrossAttention(sl.SequenceLayerConfig):
     return sl.Residual.Config(  # pylint: disable=g-long-ternary
         [
             pre_norm,
-            sl.StreamingDotProductAttention.Config(
+            sl.StreamingLocalDotProductAttention.Config(
                 source_name=self.source_name,
                 units_per_head=self.units_per_head,
                 num_heads=self.num_heads,
@@ -682,12 +852,13 @@ class SLStreamingCrossAttention(sl.SequenceLayerConfig):
                 num_sink_embeddings=self.num_sink_embeddings,
                 use_sink_scalars=self.use_sink_scalars,
                 use_kv_cache_ringbuffer=self.use_kv_cache_ringbuffer,
+                _legacy_numerics=True,
                 name='attention',
             ),
             sl.EinsumDense.Config(
                 '...nh,dnh->...d',
                 [self.model_dimension],
-                bias_axes='d' if self.use_bias else None,
+                bias_axes='d' if self.use_bias else '',
                 compute_dtype=self.compute_dtype,
                 param_dtype=self.param_dtype,
                 name='output_projection',
@@ -709,7 +880,7 @@ class SLStreamingCrossAttention(sl.SequenceLayerConfig):
             )
         ],
         name=self.name,
-    ).make(backend="mlx")
+    ).make()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -808,7 +979,7 @@ class SLTransformerFFN(sl.SequenceLayerConfig):
             ),
         ],
         name=self.name,
-    ).make(backend="mlx")
+    ).make()
 
 
 class SLTransformer(sl.SerialCombinatorMixin, sl.Emitting):
@@ -873,6 +1044,11 @@ class SLTransformer(sl.SerialCombinatorMixin, sl.Emitting):
     # If defined, the dropout rate to use for self-attention probabilities.
     # Otherwise, dropout_rate is used.
     self_attention_dropout_rate: float | None = None
+    # Per-frame exponential decay base for distance-aware attention dropout.
+    # Controls how quickly dropout rate increases with query-key distance:
+    # drop_rate(d) = rate - alpha^d. Values close to 1 = slow increase,
+    # close to 0 = fast increase. If None, standard dropout is used.
+    distance_aware_dropout_alpha: float | None = None
     # Attention related.
     attention_use_bias: bool = False
     attention_per_dim_scale: bool = True
@@ -975,6 +1151,7 @@ class SLTransformer(sl.SerialCombinatorMixin, sl.Emitting):
                   use_local_attention=config.use_local_attention,
                   dropout_rate=config.dropout_rate,
                   attention_dropout_rate=config.self_attention_dropout_rate,
+                  distance_aware_dropout_alpha=config.distance_aware_dropout_alpha,
                   broadcast_dropout_across_time=config.broadcast_dropout_across_time,
                   compute_dtype=config.compute_dtype,
                   param_dtype=config.param_dtype,
@@ -1011,27 +1188,4 @@ class SLTransformer(sl.SerialCombinatorMixin, sl.Emitting):
         *layer_configs,
     ]
 
-
-    self.layers = [cfg.make(backend="mlx") for cfg in layer_configs]
-
-
-# Register custom SequenceLayerConfig types as MLX backend factories.
-# This allows them to be instantiated by parent configs (e.g. Serial.Config)
-# when make(backend='mlx') is called.
-_SLC = sl.SequenceLayerConfig
-_SLC.register_backend_factory('mlx', MultiChannelEmbedding.Config, lambda c: c.make())
-_SLC.register_backend_factory('mlx', SLSelfAttention, lambda c: c.make())
-_SLC.register_backend_factory('mlx', SLStreamingCrossAttention, lambda c: c.make())
-_SLC.register_backend_factory('mlx', SLTransformerFFN, lambda c: c.make())
-_SLC.register_backend_factory('mlx', SLTransformer.Config, lambda c: c.make())
-
-
-# Monkey-patch get_accumulated_input_latency onto MLX SequenceLayer base class.
-# This method is defined in JAX's Steppable but is missing from the MLX backend.
-# It's needed by SerialCombinatorMixin.input_latency when iterating serial layers.
-import math as _math
-if not hasattr(sl.SequenceLayer, 'get_accumulated_input_latency'):
-  def _get_accumulated_input_latency(self, input_latency: int) -> int:
-    """Returns the accumulated input latency of this layer."""
-    return _math.ceil(input_latency / self.output_ratio) + self.input_latency
-  sl.SequenceLayer.get_accumulated_input_latency = _get_accumulated_input_latency
+    self.layers = [cfg.make() for cfg in layer_configs]

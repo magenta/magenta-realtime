@@ -1,0 +1,36 @@
+/* The fades are the wrapper's, so they hold still while the content scrolls
+   beneath them. */
+.fade {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+
+  &::before,
+  &::after {
+    content: '';
+    position: absolute;
+    z-index: 1;
+    left: 0;
+    right: 0;
+    height: var(--fade-size);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 200ms ease-out;
+  }
+
+  &::before {
+    top: 0;
+    background: linear-gradient(var(--fade-color), transparent);
+  }
+
+  &::after {
+    bottom: 0;
+    background: linear-gradient(transparent, var(--fade-color));
+  }
+
+  &[data-above]::before,
+  &[data-below]::after {
+    opacity: 1;
+  }
+}

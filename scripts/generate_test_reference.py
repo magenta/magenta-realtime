@@ -25,6 +25,10 @@ depth decoder, the test uses "teacher forcing" — feeding JAX's sampled
 tokens back as input at each RVQ step — so that logits can be compared
 deterministically across all 16 iterations.
 
+Multi-step testing: we run multiple streaming steps and save references
+for each step. Between steps, JAX's own sampled tokens feed back as
+previous_frame, ensuring deterministic state progression.
+
 Usage:
   python scripts/generate_test_reference.py
   python scripts/generate_test_reference.py --model=mrt2_small
@@ -41,7 +45,6 @@ from jax import numpy as jnp, random
 import safetensors.flax as safetensors_flax
 import flax.traverse_util as flaxtu
 import numpy as np
-import magenta_rt  # noqa: F401 — activates vendored sequence_layers
 import sequence_layers.jax as sl
 
 from pathlib import Path
@@ -66,6 +69,10 @@ def main():
         '--model', default='mrt2_small', type=str,
         help="Model variant name (e.g. 'mrt2_base', 'mrt2_small'). Default: mrt2_small",
     )
+    parser.add_argument(
+        '--num-steps', default=2, type=int,
+        help="Number of streaming steps to capture. Default: 2",
+    )
     args = parser.parse_args()
 
     print("GPUs Available:", jax.devices())
@@ -85,7 +92,7 @@ def main():
             rvq_truncation_level=rvq_truncation, use_unique_codes=False,
         )
     )
-    mrt_sampler = system.MagentaRT2Sampler.Config(
+    mrt_sampler = system.MagentaRTSampler.Config(
         depthformer=depthformer_config, spectrostream=spectrostream_config,
     ).make()
 
@@ -124,45 +131,49 @@ def main():
             capture_intermediates=True,
         )
 
-    # Run one step.
+    # Run streaming steps.
+    num_steps = args.num_steps
     state = _init_state(all_params, constants)
-    (y, state, _), intermediates = _streaming_step(
-        all_params, block, constants, state
-    )
-
     outdir = REPO_ROOT / 'tests' / 'testdata'
     outdir.mkdir(exist_ok=True)
-    decoder_intermediates = intermediates['intermediates']['depthformer']['decoder']
 
-    # Temporal intermediates.
-    temporal_inputs = jax.device_get(decoder_intermediates['temporal_inputs'][0])
-    temporal_outputs = jax.device_get(decoder_intermediates['temporal_outputs'][0])
-    np.save(outdir / 'jax_fp32_step1_temporal_inputs.npy', temporal_inputs)
-    np.save(outdir / 'jax_fp32_step1_temporal_outputs.npy', temporal_outputs)
-    print(f"temporal_inputs:  shape={temporal_inputs.shape}, dtype={temporal_inputs.dtype}")
-    print(f"temporal_outputs: shape={temporal_outputs.shape}, dtype={temporal_outputs.dtype}")
+    for step_idx in range(1, num_steps + 1):
+        print(f"\n--- Step {step_idx} ---")
+        (y, state, _), intermediates = _streaming_step(
+            all_params, block, constants, state
+        )
 
-    # Depth logits & samples (one per RVQ index, for teacher forcing).
-    depth_logits_list = decoder_intermediates['depth_logits']
-    depth_samples_list = decoder_intermediates['depth_samples']
-    depth_logits_all = np.stack(
-        [jax.device_get(dl) for dl in depth_logits_list], axis=0
-    )
-    depth_samples_all = np.stack(
-        [jax.device_get(ds) for ds in depth_samples_list], axis=0
-    )
-    np.save(outdir / 'jax_fp32_step1_depth_logits.npy', depth_logits_all)
-    np.save(outdir / 'jax_fp32_step1_depth_samples.npy', depth_samples_all)
-    print(f"depth_logits:  shape={depth_logits_all.shape}, dtype={depth_logits_all.dtype}")
-    print(f"depth_samples: shape={depth_samples_all.shape}, dtype={depth_samples_all.dtype}")
+        decoder_intermediates = intermediates['intermediates']['depthformer']['decoder']
 
-    # Sanity print first 3 RVQ levels.
-    for rvq_idx in range(min(3, len(depth_logits_list))):
-        logits = depth_logits_all[rvq_idx]
-        sample = depth_samples_all[rvq_idx]
-        print(f"  rvq={rvq_idx}: logits[0,0,:5]={logits[0, 0, :5]}, sample[0,0]={sample[0, 0]}")
+        # Temporal intermediates.
+        temporal_inputs = jax.device_get(decoder_intermediates['temporal_inputs'][0])
+        temporal_outputs = jax.device_get(decoder_intermediates['temporal_outputs'][0])
+        np.save(outdir / f'jax_fp32_step{step_idx}_temporal_inputs.npy', temporal_inputs)
+        np.save(outdir / f'jax_fp32_step{step_idx}_temporal_outputs.npy', temporal_outputs)
+        print(f"temporal_inputs:  shape={temporal_inputs.shape}, dtype={temporal_inputs.dtype}")
+        print(f"temporal_outputs: shape={temporal_outputs.shape}, dtype={temporal_outputs.dtype}")
 
-    print(f"\nSaved all reference data to {outdir}")
+        # Depth logits & samples (one per RVQ index, for teacher forcing).
+        depth_logits_list = decoder_intermediates['depth_logits']
+        depth_samples_list = decoder_intermediates['depth_samples']
+        depth_logits_all = np.stack(
+            [jax.device_get(dl) for dl in depth_logits_list], axis=0
+        )
+        depth_samples_all = np.stack(
+            [jax.device_get(ds) for ds in depth_samples_list], axis=0
+        )
+        np.save(outdir / f'jax_fp32_step{step_idx}_depth_logits.npy', depth_logits_all)
+        np.save(outdir / f'jax_fp32_step{step_idx}_depth_samples.npy', depth_samples_all)
+        print(f"depth_logits:  shape={depth_logits_all.shape}, dtype={depth_logits_all.dtype}")
+        print(f"depth_samples: shape={depth_samples_all.shape}, dtype={depth_samples_all.dtype}")
+
+        # Sanity print first 3 RVQ levels.
+        for rvq_idx in range(min(3, len(depth_logits_list))):
+            logits = depth_logits_all[rvq_idx]
+            sample = depth_samples_all[rvq_idx]
+            print(f"  rvq={rvq_idx}: logits[0,0,:5]={logits[0, 0, :5]}, sample[0,0]={sample[0, 0]}")
+
+    print(f"\nSaved all reference data ({num_steps} steps) to {outdir}")
 
 
 if __name__ == '__main__':

@@ -104,7 +104,7 @@ void* mrt_new(t_symbol*, int argc, t_atom* argv) {
 
     @autoreleasepool {
         // Optional creation args: [assets_dir] [model_path] (mirrors Max external).
-        // If no assets_dir is provided, default to ~/Documents/Magenta/magenta-rt-v2/resources.
+        // If no assets_dir is provided, default to ~/Documents/Magenta/magenta-rt-v3/resources.
         if (argc >= 1 && argv[0].a_type == A_SYMBOL) {
             const char* dir = atom_getsymbol(&argv[0])->s_name;
             post("mrt2~: loading assets from %s", dir);

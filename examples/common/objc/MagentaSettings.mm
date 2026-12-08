@@ -19,26 +19,26 @@ using magentart::core::RealtimeRunner;
 @implementation MagentaSettings
 
 + (NSString*)paramKeyForAddress:(int)address {
-    switch (address) {
-        case 0: return @"temperature";
-        case 1: return @"topk";
-        case 3: return @"cfgmusiccoca";
-        case 4: return @"cfgnotes";
-        case 5: return @"volume";
-        case 6: return @"mute";
-        case 7: return @"unmaskwidth";
-        case 8: return @"buffersize";
-        case 9: return @"latencycomp";
+    switch ((MagentaParamAddress)address) {
+        case MagentaParamTemperature: return @"temperature";
+        case MagentaParamTopK: return @"topk";
+        case MagentaParamCfgMusicCoCa: return @"cfgmusiccoca";
+        case MagentaParamCfgNotes: return @"cfgnotes";
+        case MagentaParamVolume: return @"volume";
+        case MagentaParamMute: return @"mute";
+        case MagentaParamUnmaskWidth: return @"unmaskwidth";
+        case MagentaParamBufferSize: return @"buffersize";
+        case MagentaParamLatencyComp: return @"latencycomp";
         case 10: return @"cursor_x";
         case 11: return @"cursor_y";
         case 12: return @"falloff";
-        case 31: return @"resetstate";
-        case 32: return @"bypass";
-        case 39: return @"drumless";
-        case 45: return @"midigate";
-        case 46: return @"onsetmode";
-        case 47: return @"seedrotation";
-        case 48: return @"cfgdrums";
+        case MagentaParamResetState: return @"resetstate";
+        case MagentaParamBypass: return @"bypass";
+        case MagentaParamDrumless: return @"drumless";
+        case MagentaParamMidiGate: return @"midigate";
+        case MagentaParamOnsetMode: return @"onsetmode";
+        case MagentaParamSeedRotation: return @"seedrotation";
+        case MagentaParamCfgDrums: return @"cfgdrums";
         default:
             if (address >= 13 && address <= 30) {
                 int idx = (address - 13) / 3;
@@ -55,7 +55,10 @@ using magentart::core::RealtimeRunner;
 }
 
 + (BOOL)paramIsBool:(int)address {
-    if (address == 6 || address == 9 || address == 31 || address == 32 || address == 39 || address == 45 || address == 46) return YES;
+    if (address == MagentaParamMute || address == MagentaParamLatencyComp ||
+        address == MagentaParamResetState || address == MagentaParamBypass ||
+        address == MagentaParamDrumless || address == MagentaParamMidiGate ||
+        address == MagentaParamOnsetMode) return YES;
     if (address >= 13 && address <= 30 && ((address - 13) % 3 == 2)) return YES;
     return NO;
 }
@@ -64,43 +67,60 @@ using magentart::core::RealtimeRunner;
     return (address >= 0 && address <= 9 && address != 2) || address == 39 || address == 48;
 }
 
+/// Jam and Collider start every launch at the default sampling settings.
++ (BOOL)isSessionOnlyParam:(int)address prefix:(NSString*)prefix {
+    if (address != MagentaParamTemperature && address != MagentaParamTopK) return NO;
+    return [prefix isEqualToString:@"Jam"] || [prefix isEqualToString:@"Collider"];
+}
+
++ (NSString*)defaultsKeyForParamKey:(NSString*)key prefix:(NSString*)prefix {
+    return [NSString stringWithFormat:@"%@_Param_%@", prefix, key];
+}
+
++ (void)saveParamValue:(float)value forKey:(NSString*)key prefix:(NSString*)prefix {
+    if (!key || !prefix) return;
+    [[NSUserDefaults standardUserDefaults] setFloat:value forKey:[self defaultsKeyForParamKey:key prefix:prefix]];
+}
+
++ (NSNumber*)savedParamValueForKey:(NSString*)key prefix:(NSString*)prefix {
+    if (!key || !prefix) return nil;
+    id value = [[NSUserDefaults standardUserDefaults] objectForKey:[self defaultsKeyForParamKey:key prefix:prefix]];
+    return [value isKindOfClass:[NSNumber class]] ? value : nil;
+}
+
 + (void)applyParamToEngine:(RealtimeRunner*)engine
                    address:(int)address
                      value:(float)value
               prefixString:(NSString*)prefixString {
     if (!engine) return;
 
-    if (address == 0) engine->set_temperature(value);
-    else if (address == 1) engine->set_top_k((int)value);
-    else if (address == 3) engine->set_cfg_musiccoca(value);
-    else if (address == 4) engine->set_cfg_notes(value);
-    else if (address == 5) engine->set_volume_db(value);
-    else if (address == 6) engine->set_mute(value > 0.5f);
-    else if (address == 7) engine->set_unmask_width((int)value);
-    else if (address == 8) {
+    if (address == MagentaParamTemperature) engine->set_temperature(value);
+    else if (address == MagentaParamTopK) engine->set_top_k((int)value);
+    else if (address == MagentaParamCfgMusicCoCa) engine->set_cfg_musiccoca(value);
+    else if (address == MagentaParamCfgNotes) engine->set_cfg_notes(value);
+    else if (address == MagentaParamVolume) engine->set_volume_db(value);
+    else if (address == MagentaParamMute) engine->set_mute(value > 0.5f);
+    else if (address == MagentaParamUnmaskWidth) engine->set_unmask_width((int)value);
+    else if (address == MagentaParamBufferSize) {
         size_t cap = 8192;
         if (value < 0.5f) cap = 2048;
         else if (value < 1.5f) cap = 4096;
         engine->set_buffer_size(cap);
     }
-    else if (address == 9) engine->set_latency_comp(value > 0.5f);
+    else if (address == MagentaParamLatencyComp) engine->set_latency_comp(value > 0.5f);
     else if (address >= 10 && address <= 15) engine->set_blend_weight(address - 10, value);
-    else if (address == 31) { if (value > 0.5f) engine->trigger_reset(); }
-    else if (address == 32) engine->set_bypass(value > 0.5f);
+    else if (address == MagentaParamResetState) { if (value > 0.5f) engine->trigger_reset(); }
+    else if (address == MagentaParamBypass) engine->set_bypass(value > 0.5f);
     else if (address >= 33 && address <= 38) {
         engine->set_pca_coeff(address - 33, value);
     }
-    else if (address == 39) engine->set_drumless(value > 0.5f);
-    else if (address == 45) engine->set_midi_gate_enabled(value > 0.5f);
-    else if (address == 46) engine->set_onset_mode(value > 0.5f);
-    else if (address == 48) engine->set_cfg_drums(value);
+    else if (address == MagentaParamDrumless) engine->set_drumless(value > 0.5f);
+    else if (address == MagentaParamMidiGate) engine->set_midi_gate_enabled(value > 0.5f);
+    else if (address == MagentaParamOnsetMode) engine->set_onset_mode(value > 0.5f);
+    else if (address == MagentaParamCfgDrums) engine->set_cfg_drums(value);
 
-    if ([self shouldPersistParam:address]) {
-        NSString* key = [self paramKeyForAddress:address];
-        if (key && prefixString) {
-            NSString* defaultsKey = [NSString stringWithFormat:@"%@_Param_%@", prefixString, key];
-            [[NSUserDefaults standardUserDefaults] setFloat:value forKey:defaultsKey];
-        }
+    if ([self shouldPersistParam:address] && ![self isSessionOnlyParam:address prefix:prefixString]) {
+        [self saveParamValue:value forKey:[self paramKeyForAddress:address] prefix:prefixString];
     }
 }
 
@@ -108,30 +128,30 @@ using magentart::core::RealtimeRunner;
                      address:(int)address {
     if (!engine) return 0;
 
-    if (address == 0) return engine->get_temperature();
-    else if (address == 1) return (float)engine->get_top_k();
-    else if (address == 3) return engine->get_cfg_musiccoca();
-    else if (address == 4) return engine->get_cfg_notes();
-    else if (address == 5) return engine->get_volume_db();
-    else if (address == 6) return engine->get_mute() ? 1.0f : 0.0f;
-    else if (address == 7) return (float)engine->get_unmask_width();
-    else if (address == 8) {
+    if (address == MagentaParamTemperature) return engine->get_temperature();
+    else if (address == MagentaParamTopK) return (float)engine->get_top_k();
+    else if (address == MagentaParamCfgMusicCoCa) return engine->get_cfg_musiccoca();
+    else if (address == MagentaParamCfgNotes) return engine->get_cfg_notes();
+    else if (address == MagentaParamVolume) return engine->get_volume_db();
+    else if (address == MagentaParamMute) return engine->get_mute() ? 1.0f : 0.0f;
+    else if (address == MagentaParamUnmaskWidth) return (float)engine->get_unmask_width();
+    else if (address == MagentaParamBufferSize) {
         size_t cap = engine->get_buffer_size();
         if (cap <= 2048) return 0.0f;
         if (cap <= 4096) return 1.0f;
         return 2.0f;
     }
-    else if (address == 9) return engine->get_latency_comp() ? 1.0f : 0.0f;
+    else if (address == MagentaParamLatencyComp) return engine->get_latency_comp() ? 1.0f : 0.0f;
     else if (address >= 10 && address <= 15) return engine->get_blend_weight(address - 10);
-    else if (address == 31) return 0.0f;
-    else if (address == 32) return engine->get_bypass() ? 1.0f : 0.0f;
+    else if (address == MagentaParamResetState) return 0.0f;
+    else if (address == MagentaParamBypass) return engine->get_bypass() ? 1.0f : 0.0f;
     else if (address >= 33 && address <= 38) {
         return engine->get_pca_coeff(address - 33);
     }
-    else if (address == 39) return engine->get_drumless() ? 1.0f : 0.0f;
-    else if (address == 45) return engine->get_midi_gate_enabled() ? 1.0f : 0.0f;
-    else if (address == 46) return engine->get_onset_mode() ? 1.0f : 0.0f;
-    else if (address == 48) return engine->get_cfg_drums();
+    else if (address == MagentaParamDrumless) return engine->get_drumless() ? 1.0f : 0.0f;
+    else if (address == MagentaParamMidiGate) return engine->get_midi_gate_enabled() ? 1.0f : 0.0f;
+    else if (address == MagentaParamOnsetMode) return engine->get_onset_mode() ? 1.0f : 0.0f;
+    else if (address == MagentaParamCfgDrums) return engine->get_cfg_drums();
     return 0.0f;
 }
 
@@ -149,25 +169,26 @@ using magentart::core::RealtimeRunner;
               prefixString:(NSString*)prefixString
                   cfgNotes:(float)cfgNotes
               cfgMusicCoCa:(float)cfgMusicCoCa {
-    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
     for (int i = 0; i <= 100; i++) {
         if (![self shouldPersistParam:i]) continue;
         NSString* key = [self paramKeyForAddress:i];
         if (!key) continue;
-        NSString* defaultsKey = [NSString stringWithFormat:@"%@_Param_%@", prefixString, key];
-        if ([defaults objectForKey:defaultsKey]) {
-            float value = [defaults floatForKey:defaultsKey];
+        NSNumber* saved = [self isSessionOnlyParam:i prefix:prefixString]
+            ? nil
+            : [self savedParamValueForKey:key prefix:prefixString];
+        if (saved) {
+            float value = saved.floatValue;
             [self applyParamToEngine:engine address:i value:value prefixString:prefixString];
         } else {
             float value = 0.0f;
-            if (i == 0) value = kMagentaDefaultTemperature;
-            else if (i == 1) value = kMagentaDefaultTopK;
-            else if (i == 3) value = cfgMusicCoCa;
-            else if (i == 4) value = cfgNotes;
-            else if (i == 5) value = kMagentaDefaultVolume;
-            else if (i == 7) value = kMagentaDefaultUnmaskWidth;
-            else if (i == 8) value = [prefixString isEqualToString:@"Collider"] ? kColliderDefaultBufferSize : kMagentaDefaultBufferSize;
-            else if (i == 48) value = kMagentaDefaultCfgDrums;
+            if (i == MagentaParamTemperature) value = kMagentaDefaultTemperature;
+            else if (i == MagentaParamTopK) value = kMagentaDefaultTopK;
+            else if (i == MagentaParamCfgMusicCoCa) value = cfgMusicCoCa;
+            else if (i == MagentaParamCfgNotes) value = cfgNotes;
+            else if (i == MagentaParamVolume) value = kMagentaDefaultVolume;
+            else if (i == MagentaParamUnmaskWidth) value = kMagentaDefaultUnmaskWidth;
+            else if (i == MagentaParamBufferSize) value = [prefixString isEqualToString:@"Collider"] ? kColliderDefaultBufferSize : kMagentaDefaultBufferSize;
+            else if (i == MagentaParamCfgDrums) value = kMagentaDefaultCfgDrums;
 
             [self applyParamToEngine:engine address:i value:value prefixString:prefixString];
         }
@@ -178,17 +199,17 @@ using magentart::core::RealtimeRunner;
                  prefixString:(NSString*)prefixString
                      cfgNotes:(float)cfgNotes
                  cfgMusicCoCa:(float)cfgMusicCoCa {
-    [self applyParamToEngine:engine address:0  value:kMagentaDefaultTemperature prefixString:prefixString];
-    [self applyParamToEngine:engine address:1  value:kMagentaDefaultTopK        prefixString:prefixString];
-    [self applyParamToEngine:engine address:3  value:cfgMusicCoCa               prefixString:prefixString];
-    [self applyParamToEngine:engine address:4  value:cfgNotes                   prefixString:prefixString];
-    [self applyParamToEngine:engine address:5  value:kMagentaDefaultVolume      prefixString:prefixString];
-    [self applyParamToEngine:engine address:6  value:0.0f                       prefixString:prefixString]; // mute off
-    [self applyParamToEngine:engine address:7  value:kMagentaDefaultUnmaskWidth prefixString:prefixString];
+    [self applyParamToEngine:engine address:MagentaParamTemperature  value:kMagentaDefaultTemperature prefixString:prefixString];
+    [self applyParamToEngine:engine address:MagentaParamTopK        value:kMagentaDefaultTopK        prefixString:prefixString];
+    [self applyParamToEngine:engine address:MagentaParamCfgMusicCoCa value:cfgMusicCoCa               prefixString:prefixString];
+    [self applyParamToEngine:engine address:MagentaParamCfgNotes     value:cfgNotes                   prefixString:prefixString];
+    [self applyParamToEngine:engine address:MagentaParamVolume       value:kMagentaDefaultVolume      prefixString:prefixString];
+    [self applyParamToEngine:engine address:MagentaParamMute         value:0.0f                       prefixString:prefixString]; // mute off
+    [self applyParamToEngine:engine address:MagentaParamUnmaskWidth  value:kMagentaDefaultUnmaskWidth prefixString:prefixString];
     float bufferSize = [prefixString isEqualToString:@"Collider"] ? kColliderDefaultBufferSize : kMagentaDefaultBufferSize;
-    [self applyParamToEngine:engine address:8  value:bufferSize                 prefixString:prefixString];
-    [self applyParamToEngine:engine address:39 value:0.0f                       prefixString:prefixString]; // drumless off
-    [self applyParamToEngine:engine address:48 value:kMagentaDefaultCfgDrums    prefixString:prefixString];
+    [self applyParamToEngine:engine address:MagentaParamBufferSize   value:bufferSize                 prefixString:prefixString];
+    [self applyParamToEngine:engine address:MagentaParamDrumless     value:0.0f                       prefixString:prefixString]; // drumless off
+    [self applyParamToEngine:engine address:MagentaParamCfgDrums     value:kMagentaDefaultCfgDrums    prefixString:prefixString];
 }
 
 + (void)resetDefaultsOnEngine:(RealtimeRunner*)engine

@@ -1,0 +1,65 @@
+.section {
+  display: flex;
+  flex-direction: column;
+}
+
+.header {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* A short last row is centred. */
+.knobs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-self: stretch;
+  row-gap: 16px;
+  padding: 16px 0;
+
+  > :not(.styleRow) {
+    flex: 0 0 calc(100% / 3);
+    display: flex;
+    justify-content: center;
+  }
+}
+
+/* Dedicated top row for Coarse Style / Fine Style in batch=2 modes. */
+.styleRow {
+  flex: 0 0 100%;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--a2a-sand-200);
+
+  > .knob {
+    flex: 0 0 calc(100% / 3);
+    display: flex;
+    justify-content: center;
+  }
+}
+
+.linkSlot {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  /* Centres the 26px link button on the 53px arc knob dial (center y ≈ 26px). */
+  margin-top: 13px;
+}
+
+.linkSlot .linkButton {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+
+  & svg {
+    font-size: 16px;
+  }
+}
+
+/* MIDI learn outline: a little room above and below the knob. */
+.knob {
+  --learn-inset: -10px 1px -3px;
+}

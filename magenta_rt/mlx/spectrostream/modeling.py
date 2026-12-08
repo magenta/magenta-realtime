@@ -22,6 +22,7 @@ from typing import Literal, Optional, Union
 
 import mlx.core as mx
 from mlx import nn
+from mlx.utils import tree_map
 import numpy as np
 import sequence_layers.mlx as sl
 from sequence_layers.mlx import signal
@@ -298,6 +299,10 @@ def spectrostream_stft_config(
           ),
           sl.Lambda.Config(
               slice_and_bitcast,
+              expected_input_spec=sl.ShapeDType(
+                  (fft_length // 2 + 1,), mx.complex64
+              ),
+              validate_input_spec=False,
               mask_required=False,
           ),
           sl.Cast.Config(compute_dtype),
@@ -343,6 +348,10 @@ def spectrostream_inverse_stft_config(
       [
           sl.Lambda.Config(
               cast_pad_and_bitcast,
+              expected_input_spec=sl.ShapeDType(
+                  (num_bins, num_channels),
+                  compute_dtype,
+              ),
               mask_required=False,
           ),
           sl.InverseSTFT.Config(
@@ -359,6 +368,137 @@ def spectrostream_inverse_stft_config(
       ],
       name=name,
   )
+
+
+# ---------------------------------------------------------------------------
+# Channel groups
+# ---------------------------------------------------------------------------
+
+def _split_group_batch(tree, num_groups: int, batch_size: int) -> tuple:
+  """Splits a tree batched as [num_groups * batch_size, ...] into per-group trees."""
+
+  def take(v, g):
+    lo, hi = g * batch_size, (g + 1) * batch_size
+    if isinstance(v, sl.Sequence):
+      return type(v)(v.values[lo:hi], v.mask[lo:hi])
+    if isinstance(v, mx.array) and v.ndim and v.shape[0] == num_groups * batch_size:
+      return v[lo:hi]
+    return v
+
+  return tuple(
+      tree_map(
+          lambda v, g=g: take(v, g),
+          tree,
+          is_leaf=lambda v: isinstance(v, (sl.Sequence, mx.array)),
+      )
+      for g in range(num_groups)
+  )
+
+
+class BatchedParallelChannels(sl.ParallelChannels):
+  """ParallelChannels that steps every channel group in one child call.
+
+  `sl.ParallelChannels.step` runs its shared-weight child once per channel
+  group, one group after the other. SpectroStream has two groups, the left and
+  right stereo channels. The child's weights are shared, so stacking the groups
+  along the batch axis and stepping the child once gives bit-identical outputs
+  with half the kernel launches.
+
+  The step state therefore holds all groups along the batch axis
+  ([num_groups * batch_size, ...], group-major) instead of a tuple of
+  per-group states. Exported step functions and their initial-state files must
+  be regenerated together. `layer()` is unchanged.
+  """
+
+  @dataclasses.dataclass(frozen=True)
+  class Config(sl.ParallelChannels.Config):
+
+    def make(self) -> 'BatchedParallelChannels':
+      return BatchedParallelChannels(self)
+
+  def _group_spec(self, input_spec: sl.ChannelSpec) -> sl.ChannelSpec:
+    num_groups = self.config.num_groups
+    if not input_spec.shape:
+      raise ValueError(f'Input must be at least 3D, got: {input_spec.shape=}.')
+    if input_spec.shape[-1] % num_groups != 0:
+      raise ValueError(
+          f'Input channels ({input_spec.shape[-1]}) must be divisible by'
+          f' num_groups ({num_groups}).'
+      )
+    group_shape = list(input_spec.shape)
+    group_shape[-1] //= num_groups
+    return sl.ChannelSpec(shape=tuple(group_shape), dtype=input_spec.dtype)
+
+  def _groups_to_batch(self, x: sl.Sequence) -> sl.Sequence:
+    """[B, ..., G * C] -> [G * B, ..., C], group-major."""
+    g = self.config.num_groups
+    v = x.values
+    if v.shape[-1] % g != 0:
+      raise ValueError(
+          f'Input channels ({v.shape[-1]}) must be divisible by num_groups ({g}).'
+      )
+    v = v.reshape(v.shape[:-1] + (g, v.shape[-1] // g))
+    v = mx.moveaxis(v, -2, 0)
+    v = v.reshape((g * v.shape[1],) + v.shape[2:])
+    mask = mx.concatenate([x.mask] * g, axis=0)
+    return type(x)(v, mask)
+
+  def _batch_to_groups(self, y: sl.Sequence, batch_size: int) -> sl.Sequence:
+    """[G * B, ..., C'] -> [B, ..., G * C'] (CONCAT) or [B, ..., G, C'] (STACK)."""
+    g = self.config.num_groups
+    combination = self.config.combination
+    v = y.values.reshape((g, batch_size) + y.values.shape[1:])
+    v = mx.moveaxis(v, 0, -2)
+    if combination == utils.CombinationMode.CONCAT:
+      v = v.reshape(v.shape[:-2] + (g * v.shape[-1],))
+    elif combination != utils.CombinationMode.STACK:
+      raise ValueError(f'Unsupported combination mode: {combination}')
+    return sl.Sequence(v, y.mask[:batch_size])
+
+  def get_initial_state(
+      self,
+      batch_size: int,
+      input_spec: sl.ChannelSpec,
+      *,
+      training: bool,
+      constants: sl.Constants | None = None,
+  ) -> sl.State:
+    return self.child_layer.get_initial_state(
+        batch_size * self.config.num_groups,
+        self._group_spec(input_spec),
+        training=training,
+        constants=constants,
+    )
+
+  @sl.check_step
+  def step(
+      self,
+      x: sl.Sequence,
+      state: sl.State,
+      *,
+      training: bool,
+      constants: sl.Constants | None = None,
+  ) -> tuple[sl.Sequence, sl.State]:
+    y, state, _ = self.step_with_emits(
+        x, state, training=training, constants=constants
+    )
+    return y, state
+
+  @sl.check_step_with_emits
+  def step_with_emits(
+      self,
+      x: sl.Sequence,
+      state: sl.State,
+      *,
+      training: bool,
+      constants: sl.Constants | None = None,
+  ) -> tuple[sl.Sequence, sl.State, sl.Emits]:
+    batch_size = x.shape[0]
+    y, state, emits = self.child_layer.step_with_emits(
+        self._groups_to_batch(x), state, training=training, constants=constants
+    )
+    emits = _split_group_batch(emits, self.config.num_groups, batch_size)
+    return self._batch_to_groups(y, batch_size), state, emits
 
 
 # ---------------------------------------------------------------------------
@@ -436,7 +576,7 @@ def spectrostream_encoder_config(
   ):
     if channel_splits and channel_recombo_block == level_index:
       layers = [
-          sl.ParallelChannels.Config(
+          BatchedParallelChannels.Config(
               sl.Serial.Config(layers),
               num_groups=channel_splits,
               combination=utils.CombinationMode.CONCAT,
@@ -485,7 +625,7 @@ def spectrostream_encoder_config(
 
   if channel_splits and channel_recombo_block == num_blocks - 1:
     layers = [
-        sl.ParallelChannels.Config(
+        BatchedParallelChannels.Config(
             sl.Serial.Config(layers),
             num_groups=channel_splits,
             combination=utils.CombinationMode.CONCAT,
@@ -771,7 +911,7 @@ def spectrostream_decoder_config(
 
   if channel_splits:
     layers = ungrouped_layers + [
-        sl.ParallelChannels.Config(
+        BatchedParallelChannels.Config(
             sl.Serial.Config(layers),
             num_groups=channel_splits,
             combination=utils.CombinationMode.CONCAT,
@@ -858,19 +998,50 @@ class ResidualVectorQuantizer(nn.Module):
         self.embeddings_to_codes,
         mask_required=False,
         sequence_input=True,
+        expected_input_spec=sl.ShapeDType(
+            (config.embedding_dim,), mx.float32
+        ),
     ).make()
 
     if config.num_expected_input_codes > config.num_quantizers:
       raise ValueError('num_expected_input_codes must be <= num_quantizers.')
 
+    # codes_to_embeddings accepts up to num_expected_input_codes codes, so the
+    # spec only supplies the dtype and shape used by get_output_shape and
+    # get_output_dtype.
     self.codes_to_embeddings_layer = sl.Lambda.Config(
         self.codes_to_embeddings,
         mask_required=False,
         sequence_input=True,
-        expected_output_spec=sl.ShapeDType(
-            (config.embedding_dim,), mx.float32
+        expected_input_spec=sl.ShapeDType(
+            (config.num_expected_input_codes,), mx.int32
         ),
+        validate_input_spec=False,
     ).make()
+
+  def precompute_codebook_norms(self) -> None:
+    """Caches the squared codebook norms that `embeddings_to_codes` needs.
+
+    Without the cache, every encoder step recomputes ||E_i||^2 for each level
+    it encodes. Call this once the codebook is final, i.e. after loading and
+    after `make_arrays_contiguous` (which replaces the arrays), right before
+    tracing or exporting. The cache is ignored if `embedding` is replaced
+    afterwards. Codes are bit-identical with or without it.
+    """
+    norms = mx.stack([
+        mx.sum(self.embedding[i] ** 2, axis=-1)
+        for i in range(self.config.num_quantizers)
+    ])
+    mx.eval(norms)
+    # Plain attribute (not a module entry), so it is not a parameter and
+    # make_arrays_contiguous leaves it alone.
+    object.__setattr__(self, '_codebook_sq_norms', (self.embedding, norms))
+
+  def _codebook_sq_norm(self, i: int) -> mx.array:
+    cache = self.__dict__.get('_codebook_sq_norms')
+    if cache is not None and cache[0] is self.embedding:
+      return cache[1][i]
+    return mx.sum(self.embedding[i] ** 2, axis=-1)
 
   def embeddings_to_codes(
       self, inputs: sl.Sequence, num_quantizers: int | None = None
@@ -885,7 +1056,7 @@ class ResidualVectorQuantizer(nn.Module):
       distances = (
           mx.sum(residual ** 2, axis=-1, keepdims=True)
           - 2 * residual @ self.embedding[i].T
-          + mx.sum(self.embedding[i] ** 2, axis=-1)
+          + self._codebook_sq_norm(i)
       )
       code_i = mx.argmin(distances, axis=-1)
       quantized_i = mx.take(self.embedding[i], code_i, axis=0)
@@ -923,16 +1094,27 @@ class ResidualVectorQuantizer(nn.Module):
     codes = codes.astype(mx.int32)
 
     if use_gather:
-      quantized = None
-      for i in range(num_input_quantizers):
-        quantized_i = mx.take(self.embedding[i], codes.values[:, :, i], axis=0)
-        quantized = (
-            quantized_i if quantized is None else quantized + quantized_i
-        )
-      if quantized is None:
+      if num_input_quantizers == 0:
         quantized = mx.zeros(
             codes.shape[:2] + (self.config.embedding_dim,), self.embedding.dtype
         )
+      else:
+        # One gather from the first num_input_quantizers codebooks flattened
+        # into a single table, instead of one gather per level.
+        table = self.embedding[:num_input_quantizers].reshape(
+            num_input_quantizers * self.config.num_embeddings,
+            self.config.embedding_dim,
+        )
+        offsets = mx.arange(num_input_quantizers, dtype=mx.int32) * (
+            self.config.num_embeddings
+        )
+        gathered = mx.take(table, codes.values + offsets, axis=0)
+        # Sum the levels left to right, the same float order as adding one
+        # gather per level, so the output stays bit-identical. mx.sum would
+        # reorder the additions.
+        quantized = gathered[:, :, 0]
+        for i in range(1, num_input_quantizers):
+          quantized = quantized + gathered[:, :, i]
     else:
       indices = mx.one_hot(
           codes.values, self.config.num_embeddings
@@ -996,7 +1178,7 @@ class SpectroStream(nn.Module):
     mock_embeddings_to_waveform_layer: sl.SequenceLayerConfig | None = None
     mock_embeddings_to_waveform_layer_ratio: int = 1
 
-    def make(self, backend: str = 'mlx') -> 'SpectroStream':
+    def make(self) -> 'SpectroStream':
       return SpectroStream(self)
 
     @property
@@ -1079,10 +1261,10 @@ class SpectroStream(nn.Module):
     super().__init__()
     self.config = config
 
-    self.stft = config.stft.make(backend='mlx')
-    self.inverse_stft = config.inverse_stft.make(backend='mlx')
-    self.encoder = config.encoder.make(backend='mlx')
-    self.decoder = config.decoder.make(backend='mlx')
+    self.stft = config.stft.make()
+    self.inverse_stft = config.inverse_stft.make()
+    self.encoder = config.encoder.make()
+    self.decoder = config.decoder.make()
 
     self.waveform_to_embeddings_layer = sl.SerialModules((
         self.stft,
@@ -1091,7 +1273,7 @@ class SpectroStream(nn.Module):
 
     if config.mock_embeddings_to_waveform_layer:
       self.embeddings_to_waveform_layer = (
-          config.mock_embeddings_to_waveform_layer.make(backend='mlx')
+          config.mock_embeddings_to_waveform_layer.make()
       )
     else:
       self.embeddings_to_waveform_layer = sl.SerialModules((

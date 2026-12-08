@@ -18,7 +18,7 @@ s.boot;
 
 // ── 1. Create instance ──────────────────────────────────────────────────────
 // Assets and default model (mrt2_base) auto-load from
-// ~/Documents/Magenta/magenta-rt-v2/. Override with:
+// ~/Documents/Magenta/magenta-rt-v3/. Override with:
 //   ~mrt.assets("/custom/resources");
 //   ~mrt.model("/custom/model.mlxfn");
 (

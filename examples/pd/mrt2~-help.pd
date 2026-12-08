@@ -2,8 +2,8 @@
 #X text 20 8 mrt2~ — Magenta RT v2 music model. Set Pd SR to 48 kHz (Media → Audio Settings)., f 120;
 #N canvas 820 392 542 300 init 0;
 #X obj 50 19 loadbang;
-#X msg 72 99 assets ~/Documents/Magenta/magenta-rt-v2/resources;
-#X msg 46 139 model ~/Documents/Magenta/magenta-rt-v2/models/mrt2_base/mrt2_base.mlxfn;
+#X msg 72 99 assets ~/Documents/Magenta/magenta-rt-v3/resources;
+#X msg 46 139 model ~/Documents/Magenta/magenta-rt-v3/models/mrt2_base/mrt2_base.mlxfn;
 #X obj 209 245 s to_mrt2;
 #X text 59 57 Insert custom model paths \, if you want \, don't need to relaod assets;
 #X connect 1 0 3 0;

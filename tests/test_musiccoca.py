@@ -47,9 +47,11 @@ class MusicCoCaMockTest(unittest.TestCase):
         embedded = fn(a)
         self.assertIsInstance(embedded, np.ndarray)
         self.assertEqual(embedded.shape, (768,))
+        np.testing.assert_almost_equal(np.linalg.norm(embedded), 1.0, decimal=5)
 
       embedded = fn([a, b, c])
       self.assertEqual(embedded.shape, (3, 768))
+      np.testing.assert_allclose(np.linalg.norm(embedded, axis=-1), 1.0, atol=1e-5)
       self.assertTrue(np.array_equal(embedded[0], embedded[2]))
       self.assertFalse(np.array_equal(embedded[0], embedded[1]))
 
@@ -119,6 +121,43 @@ class MusicCoCaMockTest(unittest.TestCase):
           audio.Waveform(noise[: sr * 2], 16000),
       ])
 
+  def test_embed_audio_pools_raw_clips_then_normalizes(self):
+    """Matches training: mean of the raw clip embeddings, then L2-normalize.
+
+    Two 1 s clips embed to [3, 0, ...] and [0, 4, ...]. Averaging raw clips
+    and normalizing gives [0.6, 0.8]; normalizing each clip first would give
+    [0.7071, 0.7071].
+    """
+
+    class TwoClipMusicCoCa(musiccoca.MockMusicCoCa):
+
+      def _embed_batch_clips(self, batch_clips):
+        out = np.zeros((len(batch_clips), 768), dtype=np.float32)
+        for i, clip in enumerate(batch_clips):
+          if clip.mean() < 0.5:
+            out[i, 0] = 3.0
+          else:
+            out[i, 1] = 4.0
+        return out
+
+    sr = 16000
+    model = TwoClipMusicCoCa(
+        musiccoca.MusicCoCaConfiguration(sample_rate=sr, clip_length=1.0)
+    )
+    samples = np.concatenate([
+        np.zeros((sr, 2), dtype=np.float32),
+        np.ones((sr, 2), dtype=np.float32),
+    ])
+    w = audio.Waveform(samples, sr)
+
+    pooled = model.embed(w)
+    np.testing.assert_allclose(pooled[:2], [0.6, 0.8], atol=1e-6)
+    np.testing.assert_allclose(pooled[2:], 0.0)
+
+    per_clip = model.embed(w, pool_across_time=False)
+    self.assertEqual(per_clip.shape, (2, 768))
+    np.testing.assert_allclose(per_clip[:, :2], [[1.0, 0.0], [0.0, 1.0]], atol=1e-6)
+
   def test_tokenize(self):
     model = musiccoca.MockMusicCoCa()
     embedding = model.embed("metal")
@@ -131,6 +170,46 @@ class MusicCoCaMockTest(unittest.TestCase):
     tokens = model.tokenize(np.array([[embedding, embedding]]))
     self.assertIsInstance(tokens, np.ndarray)
     self.assertEqual(tokens.shape, (1, 2, 12))
+
+  def test_musiccoca_tokenize_normalizes_quantizer_input(self):
+    """MusicCoCa.tokenize passes unit-norm embeddings to the quantizer."""
+    seen: list[np.ndarray] = []
+
+    class _FakeQuantizer:
+
+      def get_input_details(self):
+        return [{'index': 0, 'shape': (1, 768)}]
+
+      def get_output_details(self):
+        return [{'index': 1, 'shape': (1, 12)}]
+
+      def set_tensor(self, idx, value):
+        del idx
+        seen.append(np.array(value, copy=True).reshape(-1))
+
+      def invoke(self):
+        pass
+
+      def get_tensor(self, idx):
+        del idx
+        return np.zeros((1, 12), dtype=np.int32)
+
+    model = musiccoca.MusicCoCa(lazy=True)
+    model.__dict__['_quantizer'] = _FakeQuantizer()
+
+    # [3, 4, 0, ...] has norm 5, so its unit vector is [0.6, 0.8, 0, ...]. The
+    # second call scales it by 4 (exact in float32).
+    base = np.zeros(768, dtype=np.float32)
+    base[:2] = [3.0, 4.0]
+    model.tokenize(base)
+    model.tokenize(base * 4.0)
+    model.tokenize(np.zeros(768, dtype=np.float32))
+
+    np.testing.assert_allclose(seen[0][:2], [0.6, 0.8], atol=1e-6)
+    np.testing.assert_allclose(seen[1][:2], [0.6, 0.8], atol=1e-6)
+    np.testing.assert_array_equal(seen[0][2:], 0.0)
+    # A zero vector is passed through unchanged rather than divided by zero.
+    np.testing.assert_array_equal(seen[2], 0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -148,15 +227,16 @@ _REQUIRED_FILES = [
 ]
 _HAS_MODELS = all((_RESOURCE_DIR / f).exists() for f in _REQUIRED_FILES)
 
-# Golden reference tokens (verified against musiccoca_tokens.py).
+# Golden reference tokens for L2-normalized embeddings.
 _GOLDEN_TOKENS = {
-    'a jazz piano trio': [555, 402,  72, 993, 482, 932, 402, 153,  33, 374, 519, 147],
-    'heavy metal guitar riff': [322, 825, 598, 131, 826, 656, 592, 759,  89, 410, 778, 642],
-    'ambient electronic': [796, 540,  12, 691, 843, 202, 225, 516, 324, 836,  41, 574],
-    'disco funk': [660, 597, 668, 315, 857, 217, 930, 175, 655, 343, 534, 137],
+    'a jazz piano trio': [555, 267, 511, 181, 700, 612, 531, 222, 66, 350, 740, 357],
+    'heavy metal guitar riff': [322, 0, 613, 476, 823, 518, 769, 425, 970, 840, 986, 278],
+    'ambient electronic': [796, 540, 708, 572, 505, 66, 387, 947, 101, 204, 139, 440],
+    'disco funk': [660, 597, 771, 56, 264, 215, 748, 497, 175, 934, 902, 175],
 }
 
-# Golden reference tokens with mapper (use_mapper=True, seed=0, L2 normalized).
+# Golden reference tokens with mapper (use_mapper=True, seed=0). The mapper
+# receives the raw text-encoder output and its output is L2-normalized.
 _GOLDEN_TOKENS_MAPPER = {
     'a jazz piano trio': [555, 333, 237, 468, 451, 244, 82, 624, 719, 466, 168, 601],
     'heavy metal guitar riff': [270, 797, 578, 144, 653, 254, 942, 760, 89, 390, 437, 303],
@@ -176,16 +256,18 @@ class MusicCoCaTFLiteTest(unittest.TestCase):
   # -- Text embedding -------------------------------------------------------
 
   def test_text_embedding_shape(self):
-    """Text embedding should produce a 768-dim float32 vector."""
+    """Text embedding should produce a unit-norm 768-dim float32 vector."""
     emb = self.model.embed('a jazz piano trio')
     self.assertEqual(emb.shape, (768,))
     self.assertEqual(emb.dtype, np.float32)
+    np.testing.assert_almost_equal(np.linalg.norm(emb), 1.0, decimal=5)
 
   def test_text_embedding_batch(self):
     """Batch text embedding should stack correctly."""
     prompts = list(_GOLDEN_TOKENS.keys())
     emb = self.model.embed(prompts)
     self.assertEqual(emb.shape, (len(prompts), 768))
+    np.testing.assert_allclose(np.linalg.norm(emb, axis=-1), 1.0, atol=1e-5)
 
   def test_text_embedding_deterministic(self):
     """Same text should always produce the same embedding."""
@@ -202,7 +284,7 @@ class MusicCoCaTFLiteTest(unittest.TestCase):
   # -- Tokenization ---------------------------------------------------------
 
   def test_tokenize_golden(self):
-    """Tokens should match golden reference values from musiccoca_tokens.py."""
+    """Tokenization should match L2-normalized golden reference values."""
     for prompt, expected in _GOLDEN_TOKENS.items():
       with self.subTest(prompt=prompt):
         emb = self.model.embed(prompt)
@@ -257,7 +339,7 @@ class MusicCoCaTFLiteTest(unittest.TestCase):
     self.assertFalse(np.array_equal(emb_s0, emb_s1))
 
   def test_mapper_tokenize_golden(self):
-    """Mapper tokens should match golden reference values."""
+    """Mapper tokens should match golden reference values (raw mapper input)."""
     for prompt, expected in _GOLDEN_TOKENS_MAPPER.items():
       with self.subTest(prompt=prompt):
         emb = self.model.embed(prompt, use_mapper=True, seed=0)
@@ -267,13 +349,14 @@ class MusicCoCaTFLiteTest(unittest.TestCase):
   # -- Audio embedding ------------------------------------------------------
 
   def test_audio_embedding_shape(self):
-    """Audio embedding should produce a 768-dim float32 vector."""
+    """Audio embedding should produce a unit-norm 768-dim float32 vector."""
     sr = self.model.config.sample_rate
     waveform = audio.Waveform(np.random.randn(sr * 10).astype(np.float32), sr)
     emb = self.model.embed(waveform)
     self.assertEqual(emb.shape, (768,))
     self.assertEqual(emb.dtype, np.float32)
     self.assertTrue(np.all(np.isfinite(emb)))
+    np.testing.assert_almost_equal(np.linalg.norm(emb), 1.0, decimal=5)
 
   def test_audio_embedding_deterministic(self):
     """Same audio should always produce the same embedding."""

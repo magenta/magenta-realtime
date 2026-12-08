@@ -24,7 +24,7 @@ project(MagentaRT LANGUAGES C CXX OBJCXX)
 # die deep inside a framework link step on other platforms.
 if(NOT APPLE)
   message(FATAL_ERROR
-    "magenta-rt-v2's C++ build is macOS-only (MLX/Metal + Apple frameworks).\n"
+    "Magenta RealTime's C++ build is macOS-only (MLX/Metal + Apple frameworks).\n"
     "For the Python JAX backend, skip CMake and use `pip install -e \".[jax]\"`.")
 endif()
 
@@ -38,7 +38,7 @@ set(CMAKE_OBJCXX_STANDARD 20)
 set(ABSL_INTERNAL_AT_LEAST_CXX20 ON CACHE BOOL "Force Abseil C++20 support")
 set(ABSL_PROPAGATE_CXX_STD ON)
 
-set(MAGENTART_VERSION "0.0.1")
+set(MAGENTART_VERSION "3.0.0")
 add_definitions(-DMAGENTART_VERSION="${MAGENTART_VERSION}")
 
 # Fetch Git SHA
@@ -61,7 +61,7 @@ include(FetchContent)
 FetchContent_Declare(
     mlx
     GIT_REPOSITORY https://github.com/ml-explore/mlx.git
-    GIT_TAG        v0.31.1
+    GIT_TAG        v0.32.1
     GIT_SHALLOW    ON
 )
 set(MLX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -74,18 +74,18 @@ set(MLX_BUILD_CUDA OFF CACHE BOOL "" FORCE)
 message(STATUS "Fetching MLX... (this may take a moment)")
 FetchContent_MakeAvailable(mlx)
 
-# Patch MLX header inclusion to support spaces in path.
-# TODO: Remove once https://github.com/ml-explore/mlx/pull/3607 is merged.
-file(READ "${mlx_SOURCE_DIR}/mlx/backend/metal/make_compiled_preamble.sh" MLX_CONTENT)
-string(REPLACE
-  "declare -a HDRS_LIST=($HDRS)"
-  "declare -a HDRS_LIST=(); while read -r dots path; do [ -n \"$dots\" ] && HDRS_LIST+=(\"$dots\" \"$path\"); done <<< \"$HDRS\""
-  MLX_CONTENT
-  "${MLX_CONTENT}"
-)
-file(WRITE "${mlx_SOURCE_DIR}/mlx/backend/metal/make_compiled_preamble.sh" "${MLX_CONTENT}")
-
 # ─── TFLite and SentencePiece ─────────────────────────────────────────────────
+
+# Fetch Abseil explicitly so both SentencePiece and TFLite can use it
+FetchContent_Declare(
+  absl
+  GIT_REPOSITORY https://github.com/abseil/abseil-cpp.git
+  GIT_TAG        d38452e1ee03523a208362186fd42248ff2609f6
+  OVERRIDE_FIND_PACKAGE
+)
+FetchContent_MakeAvailable(absl)
+
+set(SPM_ABSL_PROVIDER "package" CACHE STRING "Provider of absl library" FORCE)
 
 FetchContent_Declare(
   sentencepiece
@@ -95,7 +95,17 @@ FetchContent_Declare(
 )
 set(SPM_ENABLE_SHARED OFF CACHE BOOL "" FORCE)
 message(STATUS "Fetching sentencepiece... (this may take a moment)")
-FetchContent_MakeAvailable(sentencepiece)
+
+FetchContent_GetProperties(sentencepiece)
+if(NOT sentencepiece_POPULATED)
+  FetchContent_Populate(sentencepiece)
+  message(STATUS "Patching sentencepiece third_party/absl symlink...")
+  if(NOT EXISTS "${sentencepiece_SOURCE_DIR}/third_party/absl.org")
+    file(RENAME "${sentencepiece_SOURCE_DIR}/third_party/absl" "${sentencepiece_SOURCE_DIR}/third_party/absl.org")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink "${absl_SOURCE_DIR}/absl" "${sentencepiece_SOURCE_DIR}/third_party/absl")
+  endif()
+  add_subdirectory("${sentencepiece_SOURCE_DIR}" "${sentencepiece_BINARY_DIR}")
+endif()
 
 FetchContent_Declare(
   tensorflow-lite
@@ -104,8 +114,10 @@ FetchContent_Declare(
   SOURCE_SUBDIR  tensorflow/lite
   GIT_SHALLOW    ON
 )
-# Disable TFLite features that cause build errors on MacOS 14.0+ with MLX
-set(TFLITE_ENABLE_XNNPACK OFF CACHE BOOL "Disable XNNPACK delegate" FORCE)
+# Disable TFLite features that cause build errors on MacOS 14.0+ with MLX.
+# XNNPACK is on: the MusicCoCa models run ~10-150x slower without it. The
+# engine attaches the delegate per interpreter (see mlx_engine.cpp).
+set(TFLITE_ENABLE_XNNPACK ON CACHE BOOL "Enable XNNPACK delegate" FORCE)
 set(TFLITE_ENABLE_GPU OFF CACHE BOOL "Disable GPU delegate" FORCE)
 set(TFLITE_BUILD_TESTS OFF CACHE BOOL "Disable tests" FORCE)
 
@@ -231,7 +243,7 @@ add_custom_target(npm_install_root
 # React UI for the main MRT2 plugin.
 add_custom_target(build_mrt2_ui ALL
     COMMAND npm run build
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/examples/mrt2/react_ui
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/examples/mrt2/ui
     COMMENT "Building MRT2 UI..."
 )
 add_dependencies(build_mrt2_ui npm_install_root)
@@ -243,6 +255,7 @@ add_subdirectory(examples/mrt2/standalone)
 add_subdirectory(examples/jam)
 add_subdirectory(examples/collider)
 add_subdirectory(examples/hello_mrt2)
+add_subdirectory(examples/hello_a2a)
 add_subdirectory(examples/max)
 add_subdirectory(examples/pd)
 add_subdirectory(examples/sc)

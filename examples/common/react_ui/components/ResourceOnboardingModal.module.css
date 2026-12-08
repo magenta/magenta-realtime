@@ -1,0 +1,273 @@
+.backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background: var(--color-bg);
+  z-index: 9999;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: var(--app-padding);
+  box-sizing: border-box;
+  color: var(--color-fg);
+  font-family: 'Google Sans Text', system-ui, sans-serif;
+}
+
+.modalCard {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  width: 100%;
+  max-width: 420px;
+  padding: 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.headerContainer {
+  text-align: center;
+}
+
+.title {
+  font-family: 'Google Sans', system-ui, sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  margin-bottom: 8px;
+  color: var(--color-fg);
+}
+
+.description {
+  font-size: 13px;
+  color: var(--color-muted);
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+.progressStatus {
+  height: 2lh;
+  display: flex;
+  white-space: pre;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.commandRow {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+  text-align: left;
+}
+
+.command {
+  flex: 1;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  line-height: 24px;
+  color: var(--color-fg);
+  white-space: nowrap;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+}
+
+.sectionHeaderRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.sectionLabel {
+  font-family: 'Google Sans', system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--color-fg);
+}
+
+.sectionLabelBlock {
+  composes: sectionLabel;
+  display: block;
+  margin-bottom: 8px;
+}
+
+.fetchingRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fetchingSpinner {
+  color: var(--color-primary, #5be8cc);
+}
+
+.fetchingText {
+  font-size: 10px;
+  color: var(--color-primary, #5be8cc);
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+.destinationRow {
+  display: flex;
+  gap: 8px;
+}
+
+.pathDisplay {
+  flex: 1;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg);
+  font-family: 'Google Sans Text', system-ui, sans-serif;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  line-height: 24px;
+}
+
+.browseButton {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.7);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  font-family: 'Google Sans', system-ui, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.48px;
+  padding: 8px 14px;
+  background: none;
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 24px;
+  transition: border-color 0.15s ease, color 0.15s ease;
+
+  &:hover {
+    border-color: rgba(255, 255, 255, 0.25);
+    color: var(--color-fg);
+  }
+}
+
+.folderIcon {
+  font-size: 18px;
+}
+
+.startDownloadButton {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--color-raised);
+  color: var(--color-muted);
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 13px;
+  font-family: 'Google Sans', system-ui, sans-serif;
+  letter-spacing: 0.3px;
+  padding: 14px 20px;
+  border: none;
+  cursor: default;
+  transition: background 0.15s ease, color 0.15s ease;
+  margin-top: 4px;
+
+  &.active {
+    background: var(--color-primary, #5be8cc);
+    color: #121214;
+    cursor: pointer;
+
+    &:hover {
+      background: #71fade;
+    }
+  }
+}
+
+.downloadIcon {
+  font-size: 20px;
+}
+
+.footerText {
+  text-align: center;
+}
+
+.orText {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.existingFolderLink {
+  color: var(--color-primary, #5be8cc);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: 'Google Sans Text', system-ui, sans-serif;
+  text-decoration: underline;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px 0;
+  margin-top: 2px;
+  transition: color 0.15s ease;
+
+  &:hover {
+    color: #71fade;
+  }
+}
+
+.progressSection {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.percentText {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary, #5be8cc);
+  font-family: 'Google Sans Text', monospace;
+}
+
+.progressTrack {
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--color-raised);
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--color-primary, #5be8cc);
+  transition: width 0.3s ease;
+}
+
+.modelSuffix {
+  font-size: 11px;
+  opacity: 0.5;
+  margin-left: 6px;
+}

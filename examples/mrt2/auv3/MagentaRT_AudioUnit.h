@@ -15,12 +15,14 @@
 #pragma once
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudioKit/CoreAudioKit.h>
+#import "MagentaRTAppController.h"
 #include <magentart/realtime_runner.h>
 
 using magentart::core::RealtimeRunner;
 
 @interface MagentaRTAudioUnit : AUAudioUnit
 
+@property (nonatomic, assign) StandaloneSharedState* sharedState;
 @property (nonatomic, strong) NSArray<NSDictionary*>* prompts;
 @property (nonatomic, copy) NSString* modelName;
 @property (nonatomic, strong) NSData* modelBookmark;
@@ -28,6 +30,7 @@ using magentart::core::RealtimeRunner;
 @property (nonatomic, copy) NSString* musicCocaModelName;
 @property (nonatomic, copy) NSString* statePrefix;
 @property (nonatomic, assign) BOOL uiPlaying;
+@property (nonatomic, copy) void (^modelLoadedCallback)(NSString* modelName);
 
 - (RealtimeRunner*)engine;
 - (void)pollOfflineState;

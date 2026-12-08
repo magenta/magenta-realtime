@@ -1,6 +1,6 @@
 # Installation
 
-Magenta RealTime 2 ships as a single PyPI package, `magenta-rt`, which gives you
+Magenta RealTime ships as a single PyPI package, `magenta-rt`, which gives you
 both the `mrt` command-line tool and the `magenta_rt` Python library. Which
 backend you install depends on what you want to do:
 
@@ -61,7 +61,7 @@ mrt models init
 mrt models download
 ```
 
-Assets are saved under `~/Documents/Magenta/magenta-rt-v2/`. See
+Assets are saved under `~/Documents/Magenta/magenta-rt-v3/`. See
 [Models & checkpoints](models.md) for the full directory layout, the available
 language-model checkpoints, and how to fetch raw safetensors for research.
 
@@ -95,7 +95,7 @@ To work on the library itself, clone the repo and install in editable mode
 instead of from PyPI:
 
 ```bash
-git clone --recurse-submodules https://github.com/magenta/magenta-realtime.git
+git clone https://github.com/magenta/magenta-realtime.git
 cd magenta-realtime
 
 uv pip install -e ".[mlx]"           # macOS
@@ -117,8 +117,8 @@ cmake --build build --target hello_mrt2 -j10
 
 # Generate 4 seconds of music (replace <model_name>, e.g. mrt2_small)
 ./build/examples/hello_mrt2/hello_mrt2 \
-    ~/Documents/Magenta/magenta-rt-v2/models/<model_name>/<model_name>.mlxfn \
-    ~/Documents/Magenta/magenta-rt-v2/resources \
+    ~/Documents/Magenta/magenta-rt-v3/models/<model_name>/<model_name>.mlxfn \
+    ~/Documents/Magenta/magenta-rt-v3/resources \
     100 \
     --prompt "ambient pads with sub bass"
 ```

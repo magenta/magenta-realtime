@@ -15,7 +15,7 @@
 #pragma once
 
 /// @file mlx_engine.h
-/// @brief Public C++ interface to the Magenta RealTime 2 inference pipeline.
+/// @brief Public C++ interface to the Magenta RealTime inference pipeline.
 ///
 /// `magentart::core::MLXEngine` drives a two-stage pipeline:
 ///   1. MusicCoCa text/audio → embedding → quantized tokens (TFLite, CPU)
@@ -260,8 +260,13 @@ public:
   /// to poll `get_text_encoder_status()` afterwards. Useful when you want
   /// to drive the model from prefill audio alone, with no text prompt.
   void set_musiccoca_tokens_masked();
+  // Whether to use the MusicCoCa mapper.tflite.
+  void set_use_musiccoca_mapper(bool on);
+  bool get_use_musiccoca_mapper() const;
   /// Encoder status code. 0 = idle, 1 = fetching, 2 = success, 3 = error.
   int get_text_encoder_status() const;
+  /// Get the current MusicCoCa tokens.
+  std::vector<int> get_musiccoca_tokens() const;
   /// Prompt status code for a specific index.
   int get_prompt_status(int index) const;
   /// Quantizer status code (same values as text-encoder status).
@@ -280,6 +285,11 @@ public:
                                 int pca_count = 0);
   int get_active_prompt_count() const;
   std::string get_cached_text(int index);
+
+  /// Register a callback invoked (from the MusicCoCa worker thread) when
+  /// async text/audio prompt encoding finishes — whether it succeeds or fails.
+  /// The int argument is the final `text_encoder_status` (2 = success, 3 = error).
+  void set_prompt_completion_callback(std::function<void(int status)> cb);
   /// @}
 
   /// @name Prompts — PCA corpus
@@ -342,7 +352,7 @@ public:
   /// UI thread. Inject raw audio as a prompt slot. @{
 
   /// Directly set the MusicCoCa embedding for prompt slot `index`
-  /// (float[kMusicCoCaEmbeddingDim]).
+  /// (float[kMusicCoCaEmbeddingDim]); it is stored L2-normalized.
   void set_audio_embedding(int index, const float *embedding);
   /// Set prompt slot `index` from audio PCM samples. `samples` is queued
   /// and encoded on the MusicCoCa worker thread.
@@ -351,6 +361,35 @@ public:
   /// Copy the embedding currently stored in slot `index` into `out`
   /// (float[kMusicCoCaEmbeddingDim]).
   bool get_audio_embedding(int index, float *out) const;
+  /// @}
+
+  /// @name MusicCoCa embedding space
+  /// Synchronous building blocks for working with style embeddings directly,
+  /// independent of the prompt slots and their async worker. Safe to call
+  /// from any thread except the realtime audio/inference thread: encoding
+  /// takes tens to hundreds of ms. Calls that share a TFLite interpreter with
+  /// the prompt worker are serialized against it. Require `init_assets`.
+  /// @{
+
+  /// Encode up to 10 s of 16 kHz mono audio (zero-padded if shorter) to an
+  /// L2-normalized MusicCoCa embedding (float[kMusicCoCaEmbeddingDim]). Does
+  /// not modify any prompt slot, the current tokens, or the encoder status.
+  bool encode_audio_embedding(const float *samples, std::size_t count,
+                              float *out_embedding);
+  /// L2-normalize an embedding (float[kMusicCoCaEmbeddingDim]) and quantize it
+  /// to `kMusicCoCaRVQLevels` RVQ tokens with the pretrained quantizer.
+  bool quantize_musiccoca_embedding(const float *embedding,
+                                    std::vector<int> &out_tokens);
+  /// Inverse of `quantize_musiccoca_embedding`: the sum of the RVQ codewords
+  /// selected by `tokens` (up to `kMusicCoCaRVQLevels`, coarsest first).
+  /// Negative (masked) tokens contribute nothing, so a partial token list
+  /// decodes to a coarser embedding. Writes float[kMusicCoCaEmbeddingDim].
+  /// Not L2-normalized. Returns false if the codebooks are unavailable.
+  bool dequantize_musiccoca_tokens(const int *tokens, std::size_t count,
+                                   float *out_embedding) const;
+  /// `true` once `init_assets` has extracted the RVQ codebooks from the
+  /// quantizer model (required by `dequantize_musiccoca_tokens`).
+  bool has_musiccoca_codebooks() const;
   /// @}
 
 private:

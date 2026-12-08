@@ -19,7 +19,7 @@ import click
 
 @click.group()
 def main():
-    """Magenta RealTime 2 CLI."""
+    """Magenta RealTime CLI."""
 
 
 from magenta_rt.cli import mlx_commands  # noqa: E402, F401

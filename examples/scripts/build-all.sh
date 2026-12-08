@@ -4,7 +4,7 @@
 # Build and deploy all example applications and plugins to their respective locations,
 # signing them using the Developer ID Application certificate.
 #
-# Usage: ./scripts/build-all.sh [0-3]
+# Usage: ./scripts/build-all.sh [all|mrt2|jam|collider|a2a]
 
 set -e
 
@@ -13,29 +13,15 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 CMAKE_CMD="$REPO_ROOT/.venv/bin/cmake"
 BUILD_DIR="$REPO_ROOT/build"
 CORES=$(sysctl -n hw.ncpu 2>/dev/null || echo "4")
-MODE=""
+MODE="all"
 
 for arg in "$@"; do
-  if [[ "$arg" =~ ^[0-3]$ ]]; then
-    MODE="$arg"
-  fi
+  case "$arg" in
+    all|mrt2|jam|collider|a2a) MODE="$arg" ;;
+    -h|--help) echo "Usage: $0 [all|mrt2|jam|collider|a2a]"; exit 0 ;;
+    *) echo "Invalid option: $arg"; echo "Valid options: all, mrt2, jam, collider, a2a"; exit 1 ;;
+  esac
 done
-
-if [ -z "$MODE" ]; then
-  echo "Which targets would you like to build?"
-  echo "  0) All apps & targets"
-  echo "  1) Plugin"
-  echo "  2) Jam"
-  echo "  3) Collider"
-  echo ""
-  read -p "Enter choice [0-3, default 0]: " MODE
-  MODE="${MODE:-0}"
-fi
-
-if [[ ! "$MODE" =~ ^[0-3]$ ]]; then
-  echo "Invalid option: $MODE"
-  exit 1
-fi
 
 echo "Building and codesigning MRT project targets..."
 echo "Using CMake: $CMAKE_CMD"
@@ -55,30 +41,35 @@ build_target() {
 }
 
 # 1. Standalone / AUv3
-if [[ "$MODE" == 0 || "$MODE" == 1 ]]; then
+if [[ "$MODE" == "all" || "$MODE" == "mrt2" ]]; then
   build_target "deploy_mrt2_au" "AUv3"
   build_target "deploy_mrt2_standalone" "Standalone"
 fi
 
 # 2. Jam
-if [[ "$MODE" == 0 || "$MODE" == 2 ]]; then
+if [[ "$MODE" == "all" || "$MODE" == "jam" ]]; then
   build_target "deploy_mrt2_jam" "Jam App"
 fi
 
 # 3. Collider
-if [[ "$MODE" == 0 || "$MODE" == 3 ]]; then
+if [[ "$MODE" == "all" || "$MODE" == "collider" ]]; then
   build_target "deploy_mrt2_collider" "Collider App"
 fi
 
+# 4. Hello A2A
+if [[ "$MODE" == "all" || "$MODE" == "a2a" ]]; then
+  build_target "deploy_mrt3_hello_a2a" "MRT3 - Hello A2A"
+fi
+
 # 5. Audio Host Externals (Max, Pd, SuperCollider)
-if [[ "$MODE" == 0 ]]; then
+if [[ "$MODE" == "all" ]]; then
   build_target "deploy_mrt2_max" "Max MSP external (mrt~.mxo)"
   build_target "deploy_mrt2_pd" "Pure Data external (mrt~.pd_darwin)"
   build_target "deploy_mrt2_sc" "SuperCollider UGen (MRT2.scx)"
 fi
 
 # 6. CLI examples
-if [[ "$MODE" == 0 ]]; then
+if [[ "$MODE" == "all" ]]; then
   build_target "hello_mrt2" "Minimal CLI (hello_mrt2)"
 fi
 

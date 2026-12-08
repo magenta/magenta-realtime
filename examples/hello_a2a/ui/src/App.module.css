@@ -1,0 +1,196 @@
+.frame {
+  --frame-padding: 16px;
+  display: flex;
+  gap: 16px;
+  width: 100vw;
+  height: 100vh;
+  padding: var(--frame-padding);
+  overflow: hidden;
+}
+
+/* Covers the app, top bar included; its own close button dismisses it. */
+.workbench {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
+  overflow-y: auto;
+  background: var(--a2a-sand-100);
+}
+
+.workbench[hidden] {
+  display: none;
+}
+
+.workbench * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* WebKit's default number input is as wide as a text field. */
+.workbench input[type='number'] {
+  width: 10ch;
+}
+
+.workbenchClose {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+}
+
+/* Hidden for now; `display: contents` brings the buttons back as they were. */
+.displayModes {
+  display: none;
+}
+
+/* Hidden for now; the output gain knob covers it. `display: contents` brings
+   it back. */
+.volume {
+  display: none;
+}
+
+/* Each column: a top bar over its content. The bars share a height so they
+   line up across the frame. */
+.column {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.main {
+  flex: 1;
+}
+
+.side {
+  flex-shrink: 0;
+  width: 345px;
+}
+
+.topBar {
+  flex-shrink: 0;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* Gives an error tooltip a plain element to anchor to: MUI warns when one
+   Tooltip is the direct child of another. */
+.anchor {
+  display: inline-flex;
+}
+
+.saveTime {
+  width: 4.25ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Matches the offset label. */
+.demoLabel {
+  margin-right: 3px;
+  color: var(--a2a-gray-600);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.demoButton {
+  width: 38px;
+  padding: 0;
+}
+
+.offset {
+  margin-left: 10px;
+}
+
+/* A bit of a cheat: pulls the bar's last button away from the demo buttons
+   just across the column gap. */
+.lastButton {
+  margin-right: 6px;
+}
+
+/* The offset is only estimated. An orange outline and label. */
+.needsCalibration {
+  outline: 2px solid var(--a2a-orange);
+  color: var(--a2a-orange);
+
+  &:hover:not(:disabled),
+  &:active:not(:disabled) {
+    color: var(--a2a-orange);
+  }
+}
+
+/* Fixed so it doesn't change size between Play and Stop. */
+.play {
+  width: 80px;
+}
+
+/* MIDI learn outline: 2px outside the button. */
+.learnableButton {
+  --learn-inset: -2px;
+}
+
+/* Takes the play icon's 16px so swapping it in moves nothing. */
+.spinner {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  margin: 2px;
+}
+
+.sidebarFade {
+  flex: 1;
+}
+
+/* Extends into the frame's right padding so the overlay scrollbar sits there
+   instead of over the content. */
+.sidebar {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  margin-right: calc(-1 * var(--frame-padding));
+  padding-right: var(--frame-padding);
+  overflow-y: auto;
+}
+
+/* Both pages stay mounted so the hidden one keeps its state. */
+.page {
+  display: contents;
+}
+
+.page[hidden] {
+  display: none;
+}
+
+/* Presets with Role at the bottom. Takes the main page's leftover height; the
+   preset list inside scrolls. */
+.presetCard {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--a2a-gray-950);
+}
+
+/* Browser default input widths would push sections past the column. */
+.sidebar input:not([type='checkbox']) {
+  width: 100%;
+}
+
+.save {
+  font-family: var(--a2a-mono-font);
+}

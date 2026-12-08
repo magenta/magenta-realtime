@@ -20,7 +20,7 @@
 // Run:
 //   hello_mrt2 <mlxfn_path> [resource_dir] [num_frames]
 // where `resource_dir` contains a `musiccoca/` subfolder with the TFLite
-// assets (defaults to ~/Documents/Magenta/magenta-rt-v2/resources if not provided).
+// assets (defaults to ~/Documents/Magenta/magenta-rt-v3/resources if not provided).
 
 #include <magentart/mlx_engine.h>
 
@@ -86,12 +86,12 @@ int main(int argc, char** argv) {
             "  --output, -o  output path (default: 'out.wav')\n"
             "  --force, -f   overwrite existing output file\n"
             "  --prefill-silence prefill state with silent audio before generation\n"
-            "  --spectrostream-encoder path path to exported spectrostream_encoder.mlxfn\n"
-            "                (default: %s/spectrostream_encoder.mlxfn)\n"
+            "  --spectrostream-encoder path path to exported SpectroStream encoder .mlxfn\n"
+            "                (default: %s)\n"
             "  --prefill-duration duration duration of silent prefill in seconds (default: 1.64)\n",
             argv[0],
             magentart::paths::get_resources_dir().c_str(),
-            magentart::paths::get_spectrostream_dir().c_str());
+            magentart::paths::get_spectrostream_encoder_path().c_str());
         return 1;
     }
     std::string mlxfn_path = argv[1];
@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
     std::string out_path = "out.wav";
     bool force_overwrite = false;
     bool is_prefill_silence = false;
-    std::string spectrostream_encoder_path = magentart::paths::get_spectrostream_dir() + "/spectrostream_encoder.mlxfn";
+    std::string spectrostream_encoder_path = magentart::paths::get_spectrostream_encoder_path();
     double prefill_duration = 1.64;
     float temperature = 1.0f;
     int top_k = 100;

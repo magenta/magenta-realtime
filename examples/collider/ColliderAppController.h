@@ -14,6 +14,7 @@
 
 #pragma once
 #import <Cocoa/Cocoa.h>
+#import "MagentaBaseAppController.h"
 #include <magentart/realtime_runner.h>
 #include <atomic>
 
@@ -40,18 +41,9 @@ struct ColliderSharedState {
     void noteOff(uint8_t note) { if (note < 128) midiNotes[note].store(false, std::memory_order_relaxed); }
 };
 
-@interface ColliderAppController : NSViewController
-@property (nonatomic, assign) RealtimeRunner* engine;
+@interface ColliderAppController : MagentaBaseAppController
 @property (nonatomic, assign) ColliderSharedState* sharedState;
-- (void)notifyModelLoaded:(NSString*)modelName;
-- (void)sendStateUpdate:(NSDictionary*)state;
-- (void)restoreSavedParams;
-- (void)handleLoadModel;
-- (void)showReactSettings;
-- (void)sendPlayState:(BOOL)playing;
-// Param bridging — also used by settings window
-- (void)applyParamToEngine:(int)address value:(float)value;
-- (float)readParamFromEngine:(int)address;
+
 // Computer-keyboard-as-MIDI (toggled from settings window)
 - (void)setComputerKeyboardMidiEnabled:(BOOL)enabled;
 @end

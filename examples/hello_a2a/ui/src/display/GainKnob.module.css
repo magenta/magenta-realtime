@@ -1,0 +1,97 @@
+.knob {
+  position: relative;
+}
+
+.dial {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.arc {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.track,
+.fill {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.track {
+  stroke: #222327;
+}
+
+.fill {
+  stroke: #d8dadf;
+}
+
+.cap {
+  position: relative;
+  box-sizing: border-box;
+  width: 23px;
+  height: 23px;
+  border: 1px solid rgb(255 255 255 / 0.07);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 42% 28%,
+    #2b2d33 0%,
+    #16171b 65%,
+    #0d0e10 100%
+  );
+  box-shadow:
+    0 2px 5px rgb(0 0 0 / 0.85),
+    inset 0 1px 1px rgb(255 255 255 / 0.14);
+}
+
+.pointerTrack {
+  position: absolute;
+  inset: 0;
+}
+
+.pointer {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 1.5px;
+  height: 8.5px;
+  border-radius: 999px;
+  background: #d8dadf;
+  transform: translateX(-50%);
+}
+
+/* Floats above the dial, out of the layout, so its changing width doesn't
+   move anything. Fades in quickly on hover or drag. Fading back out waits a
+   moment, so the value can still be read just after letting go. */
+.readout {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  z-index: 1;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--a2a-gray-600);
+  color: #eee;
+  font-family: var(--a2a-mono-font);
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+  opacity: 0;
+  transition: opacity 200ms 300ms;
+}
+
+.knob:hover .readout,
+.dragging .readout {
+  opacity: 1;
+  transition: opacity 80ms;
+}

@@ -30,6 +30,8 @@ import mlx.core as mx
 from mlx import nn
 import sequence_layers.mlx as sl
 
+from . import transformer
+
 # pylint: disable=g-multiple-import, g-importing-member
 from sequence_layers.mlx.typing import AnyPyTree, ArrayT, Float, Int, ScalarFloat, ScalarInt, typed
 
@@ -54,6 +56,11 @@ CLASSIFIER_FREE_GUIDANCE_SCALE_CONSTANT = 'classifier_free_guidance_scale'
 CLASSIFIER_FREE_GUIDANCE_NEGATIVE_CONSTANT = 'classifier_free_guidance_negative'
 PRNG_KEY_CONSTANT = 'prng_key'
 MAX_LENGTH_CONSTANT = 'max_length'
+FORCED_OUTPUT_CONSTANT = 'forced_output'
+LOGIT_GUIDANCE_COARSE_STYLE_CONSTANT = 'logit_guidance_coarse_style'
+LOGIT_GUIDANCE_FINE_STYLE_CONSTANT = 'logit_guidance_fine_style'
+LOGIT_GUIDANCE_CUTOFF_CONSTANT = 'logit_guidance_cutoff'
+_USE_SAMPLED_OUTPUT_VALUE = -1
 
 # MLX does not use structured PRNG keys like JAX.
 # Use mx.array for RNG state (seeds).
@@ -179,6 +186,60 @@ def _unflatten_batch_time(x: sl.Sequence, batch_size: int) -> sl.Sequence:
   )
 
 
+def _step_all_but_last(
+    serial: sl.SequenceLayer,
+    x: sl.Sequence,
+    state: sl.State,
+    *,
+    training: bool,
+) -> tuple[sl.Sequence, sl.State]:
+  """Steps every layer of an sl.Serial except the last one.
+
+  Mirrors `sl.Serial.step` called with no constants, and leaves the last
+  layer's state unchanged.
+  """
+  state = list(state)
+  for i, layer in enumerate(serial.layers[:-1]):
+    x, state[i] = layer.step(x, state[i], training=training, constants=None)
+  return x, tuple(state)
+
+
+def _apply_logit_guidance(
+    logits: mx.array,
+    coarse_style: mx.array,
+    fine_style: mx.array,
+    cutoff: mx.array,
+    rvq_index: int,
+) -> mx.array:
+  """Combines batch=2 CFG-style codebook logits [2, T, V_cb] -> [1, T, V_cb].
+
+  Generalizes standard batch=2 classifier-free guidance
+  (log p1 + s * (log p1 - log p2)) between Condition #1 (prompt) and
+  Condition #2 (live input reference) with a signed weight w = -s, clipped to
+  [-1.5, 1.5] (nominal UI range [-1, 1]):
+    - w < 0 contrasts Condition #1 against Condition #2 (CFG scale s = -w > 0),
+      pushing away from the live input so the prompt dominates.
+    - w = 0 returns log_softmax of Condition #1 (mathematically equivalent to
+      batch=1; in bf16/8-bit, different M=1 vs M=2 kernel reduction orders can
+      still cause small ULP differences that flip a sampled token over multiple
+      autoregressive steps).
+    - w > 0 interpolates in log-probability space toward Condition #2.
+    - Coarse codebooks [0 .. cutoff) use `coarse_style`; fine codebooks
+      [cutoff .. num_codebooks) use `fine_style`.
+  """
+  log_probs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+  lp1 = log_probs[0:1]
+  lp2 = log_probs[1:2]
+
+  idx_f = mx.array(float(rvq_index), dtype=logits.dtype)
+  w_coarse_gate = mx.clip(cutoff - idx_f, 0.0, 1.0)
+
+  w_coarse = mx.clip(coarse_style, -1.5, 1.5)
+  w_fine = mx.clip(fine_style, -1.5, 1.5)
+  w = w_coarse_gate * w_coarse + (1.0 - w_coarse_gate) * w_fine
+  return (1.0 - w) * lp1 + w * lp2
+
+
 @typed
 def _sample_categorical_with_temperature(
     logits: sl.Sequence[Float[ArrayT, 'B T V'], sl.MaskT],
@@ -191,9 +252,32 @@ def _sample_categorical_with_temperature(
     ),
     classifier_free_guidance_arity: int,
     valid_range: tuple[int, int] | None,
+    logits_window: tuple[int, int, int] | None = None,
+    logit_guidance_coarse_style: float | ScalarFloat | None = None,
+    logit_guidance_fine_style: float | ScalarFloat | None = None,
+    logit_guidance_cutoff: float | ScalarFloat | None = None,
+    rvq_index: int = 0,
 ) -> sl.Sequence[Int[ArrayT, 'B T'], sl.MaskT]:
-  """Samples from the provided logits with the given seed and temperature."""
+  """Samples from the provided logits with the given seed and temperature.
+
+  Args:
+    logits_window: Optional (start, end, vocab_size). When set, `logits` holds
+      only columns [start, end) of a vocab_size-wide distribution, and
+      valid_range must equal (start, end). The Gumbel noise is still drawn at
+      full width with the same key and then sliced, so the samples and the
+      random stream match sampling from all vocab_size logits with
+      valid_range masking. Returned ids are in full-vocab coordinates. Not
+      supported with top_p, which normalizes over the whole vocabulary.
+  """
   original_dtype = logits.dtype
+  if logits_window is not None:
+    window_start, window_end, full_vocab_size = logits_window
+    if valid_range is not None and tuple(valid_range) != (window_start, window_end):
+      raise ValueError(f'{valid_range=} must match {logits_window=}.')
+    if logits.shape[-1] != window_end - window_start:
+      raise ValueError(f'{logits.shape=} does not match {logits_window=}.')
+    if top_p is not None:
+      raise ValueError('logits_window does not support top_p; pass full logits.')
 
   temperature = mx.array(temperature, logits.dtype)
   assert (
@@ -256,6 +340,42 @@ def _sample_categorical_with_temperature(
       )
     logits = cfg_logits
 
+  if logit_guidance_coarse_style is not None:
+    if classifier_free_guidance_scale is not None:
+      raise ValueError(
+          'logit_guidance_coarse_style cannot be combined with explicit CFG.'
+      )
+    if top_p is not None:
+      raise ValueError('logit_guidance_coarse_style does not support top_p.')
+    if logits.shape[0] != 2:
+      raise ValueError(
+          'logit_guidance_coarse_style requires batch_size=2, '
+          f'got {logits.shape[0]}.'
+      )
+    if logits_window is None and valid_range is not None:
+      window_start, window_end = valid_range
+      full_vocab_size = logits.shape[-1]
+      logits = logits.apply_values(lambda v: v[..., window_start:window_end])
+      logits_window = (window_start, window_end, full_vocab_size)
+    coarse_arr = mx.array(logit_guidance_coarse_style, logits.dtype).reshape(
+        (1, 1, 1)
+    )
+    fine_val = (
+        0.0 if logit_guidance_fine_style is None else logit_guidance_fine_style
+    )
+    fine_arr = mx.array(fine_val, logits.dtype).reshape((1, 1, 1))
+    cutoff_val = 3.0 if logit_guidance_cutoff is None else logit_guidance_cutoff
+    cutoff_arr = mx.array(cutoff_val, logits.dtype).reshape((1, 1, 1))
+    combined_values = _apply_logit_guidance(
+        logits.values,
+        coarse_arr,
+        fine_arr,
+        cutoff_arr,
+        rvq_index,
+    )
+    logits = sl.Sequence(combined_values, logits.mask[0:1])
+    rng_key = rng_key[:1]
+
   # Reshape temperature, top_k, top_p so they can be applied to the (B, T, V)
   # logits tensor.
   if temperature.ndim == 1:
@@ -277,12 +397,18 @@ def _sample_categorical_with_temperature(
   # is a way to sample from a categorical distribution.
   # Generate Gumbel noise using MLX random.
   # MLX mx.random.gumbel takes shape, not a key.
-  gumbel_noise = mx.random.gumbel(logits.shape, key=rng_key[0]).astype(logits.dtype)
+  if logits_window is None:
+    gumbel_noise = mx.random.gumbel(logits.shape, key=rng_key[0]).astype(logits.dtype)
+  else:
+    noise_shape = tuple(logits.shape[:-1]) + (full_vocab_size,)
+    gumbel_noise = mx.random.gumbel(noise_shape, key=rng_key[0]).astype(logits.dtype)
+    gumbel_noise = gumbel_noise[..., window_start:window_end]
 
   def sample_logits_fn(logits: mx.array) -> mx.array:
     # If a valid range is given, mask out all logits outside this range by
-    # setting them to a large negative number.
-    if valid_range is not None:
+    # setting them to a large negative number. A logits window holds only the
+    # valid range, so there is nothing to mask.
+    if valid_range is not None and logits_window is None:
       # Mask out logits outside the valid range.
       indices = mx.arange(logits.shape[-1])[mx.newaxis, mx.newaxis]
       logits = mx.where(
@@ -294,8 +420,7 @@ def _sample_categorical_with_temperature(
     # logits.
     if top_k is not None:
       # Apply top-k filtering.
-      # TODO(kehanghan): use jax.lax.top_k(logits, topk) instead of sorting?
-      # eg: third_party/deepmind/lyria_live/internal/odml/pipeline/python/lm.py
+      # TODO: use mx.topk(logits, k) instead of sorting?
       k = mx.clip(top_k, 1, logits.shape[-1])
       sorted_logits = mx.sort(logits, axis=-1)
       kth_logit = mx.take_along_axis(sorted_logits, -k, axis=-1)
@@ -326,7 +451,9 @@ def _sample_categorical_with_temperature(
     # Apply temperature to the noise and add it to the logits.
     # Taking argmax is equivalent to sampling from the distribution.
     logits += gumbel_noise * temperature
-    return mx.argmax(logits, axis=-1)
+    if logits_window is not None:
+      return (mx.argmax(logits, axis=-1) + window_start).astype(mx.int32)
+    return mx.argmax(logits, axis=-1).astype(mx.int32)
 
   assert logits.dtype == original_dtype
   assert gumbel_noise.dtype == logits.dtype
@@ -334,12 +461,14 @@ def _sample_categorical_with_temperature(
 
   sample = logits.apply_values(sample_logits_fn).mask_invalid()
 
-  # If CFG was used, the resulting sample batch is smaller.
-  # Duplicate the samples to match the original batch size.
+  # Both standard CFG and batch=2 logit guidance commit to a single sampled
+  # token and broadcast it across all batch slots so every conditioning slot
+  # shares the exact same output token history.
   if classifier_free_guidance_scale is not None:
-    # Use the sample for all trajectories if CFG is enabled.
     arity = classifier_free_guidance_arity + 1
     sample = interleave_sequences(*([sample] * arity))
+  elif logit_guidance_coarse_style is not None:
+    sample = interleave_sequences(sample, sample)
 
   return sample
 
@@ -394,7 +523,7 @@ class Encoder(nn.Module):
         *embedding_layers,
         conditioning,
         config.body,
-        sl.LayerNormalization.Config(
+        transformer.Fp32LayerNormalization.Config(
             epsilon=1e-6,
             use_scale=True,
             use_bias=True,
@@ -402,7 +531,7 @@ class Encoder(nn.Module):
             param_dtype=config.param_dtype,
             name='encoder_ln',
         ),
-    ]).make(backend="mlx")
+    ]).make()
 
 
 class MultivariateDecoder(sl.Emitting):
@@ -439,6 +568,9 @@ class MultivariateDecoder(sl.Emitting):
     num_active_codebooks: int | None = None
 
     soft_cap_logits: float | None = None
+    # When found in forced_output, indicates to use the sampled value instead
+    # of the forced value at that (batch, code) location.
+    forced_output_use_sample_id: int = _USE_SAMPLED_OUTPUT_VALUE
     name: str | None = None
 
     def make(self):
@@ -448,9 +580,9 @@ class MultivariateDecoder(sl.Emitting):
   def __init__(self, config: Config):
     super().__init__()
     self.config = config
-    self.embedder = config.embedder.make(backend="mlx")
-    self.temporal_body = config.temporal_body.make(backend="mlx")
-    self.depth_body = config.depth_body.make(backend="mlx")
+    self.embedder = config.embedder.make()
+    self.temporal_body = config.temporal_body.make()
+    self.depth_body = config.depth_body.make()
 
 
   def get_sos(self, batch_size: int) -> sl.MaskedSequence:
@@ -489,7 +621,7 @@ class MultivariateDecoder(sl.Emitting):
         pad_value=self.config.sos_id,
     )
     # embedded has shape (B, T+1, Q, D)
-    embedded: sl.Sequence = self.embedder.layer(x)
+    embedded: sl.Sequence = self.embedder.layer(x, training=training)
 
     # temporal_inputs has shape (B, T, D)
     temporal_inputs = embedded.apply_values(_mean_in_f32, axis=-2)[:, :-1]
@@ -588,7 +720,7 @@ class MultivariateDecoder(sl.Emitting):
         + self.config.num_reserved_tokens,
     ])
 
-  def get_output_dtype(self, input_dtype: sl.DType[Any]) -> sl.DType[Any]:
+  def get_output_dtype(self, input_dtype: sl.DType) -> sl.DType:
     """Gets the data type of the output sequence.
 
     Args:
@@ -599,12 +731,73 @@ class MultivariateDecoder(sl.Emitting):
     """
     return mx.float32
 
+  def _to_logits_rows_fn(self):
+    """Returns fn(hidden, start, end) computing logits [start, end) only.
+
+    The returned function applies the depth body's final Dense to `hidden`
+    (the output of the layers before it) for output rows [start, end) only.
+    The values match slicing the full logits except for rare one-ulp rounding
+    differences: MLX may pick a different matmul kernel for the smaller output.
+    Returns None if the final layer is not a plain (optionally quantized) Dense.
+    """
+    layers = getattr(self.depth_body, 'layers', None)
+    if not layers or len(layers) < 2:
+      return None
+    dense = layers[-1]
+    if not isinstance(dense, sl.Dense) or dense.config.activation is not None:
+      return None
+    linear = dense.linear
+    if not isinstance(linear, (nn.Linear, nn.QuantizedLinear)):
+      return None
+    num_rows = linear['weight'].shape[0]
+    if num_rows != (
+        self.config.num_codebooks * self.config.codebook_size
+        + self.config.num_reserved_tokens
+    ):
+      # The full-width Gumbel noise is drawn at the config's vocab size, which
+      # must match the logits width for the random stream to stay the same.
+      return None
+
+    # Same arithmetic as `sl.Dense.layer`, restricted to output rows [lo, hi).
+    def matmul_rows(v, lo, hi, dtype):
+      v = v.astype(dtype)
+      if isinstance(linear, nn.QuantizedLinear):
+        biases = linear.get('biases')
+        y = mx.quantized_matmul(
+            v,
+            linear['weight'][lo:hi],
+            scales=linear['scales'][lo:hi],
+            biases=None if biases is None else biases[lo:hi],
+            transpose=True,
+            group_size=linear.group_size,
+            bits=linear.bits,
+            mode=linear.mode,
+        )
+        if 'bias' in linear:
+          y = y + linear['bias'][lo:hi]
+        return y.astype(dtype)
+      weight = linear['weight'][lo:hi].astype(dtype).T
+      if 'bias' in linear:
+        return mx.addmm(linear['bias'][lo:hi].astype(dtype), v, weight)
+      return v @ weight
+
+    def logits_rows(hidden: sl.Sequence, start: int, end: int) -> sl.Sequence:
+      compute_dtype = dense.get_output_dtype(hidden.dtype)
+
+      def fn(v):
+        return matmul_rows(v, start, end, compute_dtype)
+
+      if dense.config.use_bias:
+        return hidden.apply_values(fn)
+      return hidden.apply_values_masked(fn)
+
+    return logits_rows
+
   def step_with_emits(
       self,
       x: sl.Sequence[Any, Any],
       state: sl.State,
       *,
-      forced_tokens = None,
       training: bool = False,
       constants: sl.Constants | None = None,
   ) -> tuple[sl.Sequence[Any, Any], sl.State, sl.Emits]:
@@ -613,11 +806,6 @@ class MultivariateDecoder(sl.Emitting):
     Args:
       x: The input sequence (unused in this implementation).
       state: The current state of the decoder.
-      forced_tokens: Optional array of shape (batch_size, 1, num_codebooks)
-        containing tokens to force for this step. If provided and non-empty,
-        the model skips the depth sampling loop and uses these tokens directly.
-        (Note: This argument is specific to the MLX implementation and is not
-        present in the JAX version.)
       training: Whether the model is in training mode.
       constants: Optional constants passed to the layers.
 
@@ -631,8 +819,21 @@ class MultivariateDecoder(sl.Emitting):
     constants = constants or dict()
     # embedded_frame has shape (B, 1, Q, D)
     batch_size, _, _ = previous_frame.shape
+
+    # Extract forced output from constants.
+    forced_output = constants.get(FORCED_OUTPUT_CONSTANT, None)
+    if forced_output is not None:
+      if isinstance(forced_output, sl.Sequence):
+        # Handle sl.Sequence with length-1 time dimension.
+        assert forced_output.ndim == 3 and forced_output.shape[1] == 1
+        forced_output = forced_output.values[:, 0, :]
+      assert forced_output.shape == (batch_size, self.config.num_codebooks), (
+          f'Expected {forced_output.shape=} to match'
+          f' {(batch_size, self.config.num_codebooks)=}'
+      )
+
     embedded_frame: sl.Sequence = self.embedder.layer(
-        previous_frame
+        previous_frame, training=training
     )
     # temporal_inputs has shape (B, 1, D)
     temporal_inputs = embedded_frame.apply_values(_mean_in_f32, axis=-2)
@@ -681,23 +882,37 @@ class MultivariateDecoder(sl.Emitting):
     # This reduces latency by ~1.1ms per skipped codebook.
     num_active_codebooks = self.config.num_active_codebooks or self.config.num_codebooks
 
-    # Note: forced_tokens is an MLX-specific feature to allow forcing tokens
-    # during step-by-step generation, which is not present in JAX.
-    if forced_tokens is not None and forced_tokens.shape[1] > 0:
-      # Broadcast forced_tokens to match batch size (e.g., if using CFG)
-      if forced_tokens.shape[0] != batch_size:
-        forced_tokens = mx.broadcast_to(forced_tokens, (batch_size,) + forced_tokens.shape[1:])
-      forced_tokens = forced_tokens.astype(mx.uint32)
-      depth_samples = sl.Sequence.from_values(forced_tokens)
-      state = (rng, depth_samples, temporal_state, step + 1)
-      return depth_samples, state, None
+    # Each RVQ level can only sample its own codebook_size-wide window of the
+    # vocabulary. When possible, compute just that window of the final Dense
+    # instead of all vocab_size logits. top_p normalizes over the whole
+    # vocabulary, so it keeps the full logits.
+    logits_rows_fn = None
+    if constants.get('top_p', None) is None:
+      logits_rows_fn = self._to_logits_rows_fn()
+    vocab_size = (
+        self.config.num_codebooks * self.config.codebook_size
+        + self.config.num_reserved_tokens
+    )
 
     for rvq_index in range(num_active_codebooks):
-      logits, depth_state = self.depth_body.step(
-          depth_inputs,
-          depth_state,
-          training=training,
+      min_valid_value = (
+          self.config.num_reserved_tokens
+          + rvq_index * self.config.codebook_size
       )
+      max_valid_value = min_valid_value + self.config.codebook_size
+      if logits_rows_fn is None:
+        logits, depth_state = self.depth_body.step(
+            depth_inputs,
+            depth_state,
+            training=training,
+        )
+        logits_window = None
+      else:
+        hidden, depth_state = _step_all_but_last(
+            self.depth_body, depth_inputs, depth_state, training=training
+        )
+        logits = logits_rows_fn(hidden, min_valid_value, max_valid_value)
+        logits_window = (min_valid_value, max_valid_value, vocab_size)
 
       if self.config.soft_cap_logits is not None:
         logits = logits.apply_values(
@@ -707,11 +922,6 @@ class MultivariateDecoder(sl.Emitting):
 
       # Perform sampling in float32 for improved stability.
       logits = logits.apply_values_masked(lambda v: v.astype(mx.float32))
-      min_valid_value = (
-          self.config.num_reserved_tokens
-          + rvq_index * self.config.codebook_size
-      )
-      max_valid_value = min_valid_value + self.config.codebook_size
       depth_sample = _sample_categorical_with_temperature(
           logits,
           temperature=constants.get('temperature'),
@@ -721,10 +931,31 @@ class MultivariateDecoder(sl.Emitting):
           classifier_free_guidance_scale=classifier_free_guidance_scale,
           classifier_free_guidance_arity=classifier_free_guidance_arity,
           valid_range=(min_valid_value, max_valid_value),
+          logits_window=logits_window,
+          logit_guidance_coarse_style=constants.get(
+              LOGIT_GUIDANCE_COARSE_STYLE_CONSTANT
+          ),
+          logit_guidance_fine_style=constants.get(
+              LOGIT_GUIDANCE_FINE_STYLE_CONSTANT
+          ),
+          logit_guidance_cutoff=constants.get(LOGIT_GUIDANCE_CUTOFF_CONSTANT),
+          rvq_index=rvq_index,
       )
+
+      # Apply forced output override.
+      if forced_output is not None:
+        forced_output_i = forced_output[:, rvq_index : rvq_index + 1]
+        depth_sample = depth_sample.apply_values(
+            lambda v, foi=forced_output_i: mx.where(
+                foi == self.config.forced_output_use_sample_id,
+                v,
+                foi.astype(v.dtype),
+            )
+        ).mask_invalid()
+
       rng = mx.stack([mx.random.split(_rng)[1] for _rng in rng])
       depth_samples.append(depth_sample.values)
-      depth_inputs = self.embedder.layer(depth_sample)
+      depth_inputs = self.embedder.layer(depth_sample, training=training)
 
     # Pad remaining codebooks with dummy tokens (first token of each codebook).
     if num_active_codebooks < self.config.num_codebooks:
@@ -987,7 +1218,6 @@ class StreamingEncoderDecoderSampler(sl.SequenceLayer):
       x: sl.Sequence,
       state: sl.State,
       *,
-      forced_tokens = None,
       training: bool = False,
       constants: sl.Constants | None = None,
   ) -> tuple[sl.Sequence, sl.State]:
@@ -1036,9 +1266,9 @@ class StreamingEncoderDecoderSampler(sl.SequenceLayer):
       if not classifier_free_guidance_negatives:
         logging.warning(
             'Classifier free guidance scale(s) specified, but negative(s) not'
-            ' specified; using zeros as negatives.'
+            ' specified; using -1 as negatives.'
         )
-        x_neg = [sl.Sequence(values=mx.zeros_like(x.values), mask=x.mask)] * len(
+        x_neg = [sl.Sequence(values=mx.full(x.values.shape, -1), mask=x.mask)] * len(
             classifier_free_guidance_scales
         )
       else:
@@ -1115,7 +1345,6 @@ class StreamingEncoderDecoderSampler(sl.SequenceLayer):
     sampler_output, sampler_state = self.decoder.step(
         step_input,
         sampler_state,
-        forced_tokens=forced_tokens,
         training=training,
         constants=sampler_constants,
     )

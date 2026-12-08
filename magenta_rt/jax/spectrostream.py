@@ -499,7 +499,7 @@ def spectrostream_encoder_config(
     conv_i_output_latency = utils.get_output_latency(conv_i)
     conv_i_output_ratio = fractions.Fraction(1, time_stride)
 
-    # b/372530075 - Insert a delay such that the input latency is divisible by
+    # Insert a delay such that the input latency is divisible by
     # this layer's stride. Accumulate output latencies until we hit a strided
     # conv.
     delay_amount = utils.get_required_stepwise_delay(

@@ -130,7 +130,7 @@ void* mrt_new(t_symbol* s, long argc, t_atom* argv) {
         std::streambuf* old_cerr = std::cerr.rdbuf(&cerr_buf);
 
         // Optional args: [assets_dir] [model_path]
-        // If no args are given, auto-load from ~/Documents/Magenta/magenta-rt-v2/.
+        // If no args are given, auto-load from ~/Documents/Magenta/magenta-rt-v3/.
         if (argc >= 1 && atom_gettype(argv) == A_SYM) {
             const char* dir = atom_getsym(argv)->s_name;
             post("mrt2~: loading assets from %s", dir);

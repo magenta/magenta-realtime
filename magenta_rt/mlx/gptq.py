@@ -41,20 +41,12 @@ import mlx.nn as nn
 
 import sequence_layers.mlx as sl
 
+from magenta_rt.mlx.quantize import quantize_model
+
 
 # ---------------------------------------------------------------------------
 # Layer discovery
 # ---------------------------------------------------------------------------
-
-# Import concrete layer types for isinstance checks.
-from sequence_layers.mlx.dense import Dense, DenseDeferred, EinsumDense
-from sequence_layers.mlx.attention import (
-    DotProductSelfAttention,
-    DeferredDotProductSelfAttention,
-    DotProductAttention,
-    DeferredDotProductAttention,
-)
-
 
 def _find_quantizable_layers(module):
   """Walk the model tree and find all layers with quantizable weights.
@@ -63,59 +55,49 @@ def _find_quantizable_layers(module):
   Returns a list of (dotted_name, module, layer_type, shape_info) tuples.
 
   Handles three layer types:
-    - Dense / DenseDeferred (via inner._linear.weight): shape [out, in]
+    - Dense (via linear.weight): shape [out, in]
     - EinsumDense (kernel): shape [d, n, h] for '...nh,dnh->...d'
-    - DotProductSelfAttention / DotProductAttention (q_proj, kv_proj)
+    - DotProductSelfAttention / DotProductAttention (qkv_proj or q_proj/kv_proj)
   """
   results = []
-  seen = set()  # avoid duplicates (Deferred and its .inner)
+  seen = set()
 
   for name, mod in module.named_modules():
     mod_id = id(mod)
     if mod_id in seen:
       continue
 
-    # DenseDeferred -> check .inner
-    if isinstance(mod, DenseDeferred):
-      inner = getattr(mod, 'inner', None)
-      if inner is not None:
-        linear = getattr(inner, '_linear', None)
-        if linear is not None and hasattr(linear, 'weight') and linear.weight is not None:
-          results.append((name, mod, 'dense', linear.weight.shape))
-          seen.add(mod_id)
-          seen.add(id(inner))
-          continue
-
-    # Dense (direct, not via Deferred)
-    elif isinstance(mod, Dense):
-      linear = getattr(mod, '_linear', None)
+    # Dense
+    if isinstance(mod, sl.Dense):
+      linear = getattr(mod, 'linear', None)
       if linear is not None and hasattr(linear, 'weight') and linear.weight is not None:
         results.append((name, mod, 'dense', linear.weight.shape))
         seen.add(mod_id)
         continue
 
     # EinsumDense
-    elif isinstance(mod, EinsumDense):
-      if mod.kernel is not None and hasattr(mod, '_equation'):
+    elif isinstance(mod, sl.EinsumDense):
+      if mod.kernel is not None and mod.config.equation == '...nh,dnh->...d':
         results.append((name, mod, 'einsum', mod.kernel.shape))
         seen.add(mod_id)
         continue
 
-    # DeferredDotProductSelfAttention -> check .inner
-    elif isinstance(mod, (DeferredDotProductSelfAttention, DeferredDotProductAttention)):
-      inner = getattr(mod, 'inner', None)
-      if inner is not None and hasattr(inner, 'q_proj') and inner.q_proj is not None:
+    # DotProductSelfAttention / LocalDotProductSelfAttention / DotProductAttention
+    elif isinstance(
+        mod,
+        (
+            sl.DotProductSelfAttention,
+            sl.LocalDotProductSelfAttention,
+            sl.DotProductAttention,
+        ),
+    ):
+      if getattr(mod, 'qkv_proj', None) is not None:
         results.append((name, mod, 'attention', {
-            'q_proj': inner.q_proj.shape,
-            'kv_proj': inner.kv_proj.shape,
+            'qkv_proj': mod.qkv_proj.shape,
         }))
         seen.add(mod_id)
-        seen.add(id(inner))
         continue
-
-    # DotProductSelfAttention / DotProductAttention (direct)
-    elif isinstance(mod, (DotProductSelfAttention, DotProductAttention)):
-      if hasattr(mod, 'q_proj') and mod.q_proj is not None:
+      if getattr(mod, 'q_proj', None) is not None:
         results.append((name, mod, 'attention', {
             'q_proj': mod.q_proj.shape,
             'kv_proj': mod.kv_proj.shape,
@@ -155,18 +137,16 @@ class ActivationCapture:
 
   def _instrument_layer(self, name, module, layer_type):
     """Wrap the layer's forward to capture input activations."""
-    inner = getattr(module, 'inner', module)
-
     if layer_type == 'dense':
       # Wrap Dense.layer() — wrapping nn.Linear.__call__ doesn't work
       # because MLX dispatches via type(obj).__call__, not instance.
-      target = inner  # Dense or DenseDeferred.inner (which is Dense)
-      self._wrap_layer_method(name, target, self._dense_capture)
+      self._wrap_layer_method(name, module, self._dense_capture)
     elif layer_type == 'einsum':
-      self._wrap_layer_method(name, inner, self._einsum_capture)
-    elif layer_type == 'attention':
-      attn = getattr(module, 'inner', module)
-      self._wrap_forward(name, attn, '_project_qkv', self._attention_capture)
+      self._wrap_layer_method(name, module, self._einsum_capture)
+    elif layer_type == 'attention' and isinstance(
+        module, (sl.DotProductSelfAttention, sl.LocalDotProductSelfAttention)
+    ):
+      self._wrap_forward(name, module, '_project_qkv', self._attention_capture)
 
   def _wrap_forward(self, name, target, method_name, capture_fn):
     """Wrap a method to capture inputs before calling the original."""
@@ -446,33 +426,33 @@ def gptq_adjust_weights(model, hessians, bits=4, group_size=32, block_size=128):
     if name not in hessians:
       continue
     if layer_type == 'dense':
-      inner = getattr(module, 'inner', module)
-      linear = getattr(inner, '_linear', None)
+      linear = getattr(module, 'linear', None)
       if linear is not None and hasattr(linear, 'weight') and linear.weight is not None:
-        layer_info.append((name, module, inner, layer_type,
+        layer_info.append((name, module, module, layer_type,
                            mx.array(linear.weight)))
     elif layer_type == 'einsum':
-      inner = getattr(module, 'inner', module)
-      if inner.kernel is not None:
-        layer_info.append((name, module, inner, layer_type,
-                           mx.array(inner.kernel)))
+      if module.kernel is not None:
+        layer_info.append((name, module, module, layer_type,
+                           mx.array(module.kernel)))
     elif layer_type == 'attention':
-      attn = getattr(module, 'inner', module)
-      if attn.q_proj is not None:
-        layer_info.append((name, module, attn, layer_type,
-                           (mx.array(attn.q_proj), mx.array(attn.kv_proj))))
+      if getattr(module, 'qkv_proj', None) is not None:
+        layer_info.append((name, module, module, layer_type,
+                           mx.array(module.qkv_proj)))
+      elif getattr(module, 'q_proj', None) is not None:
+        layer_info.append((name, module, module, layer_type,
+                           (mx.array(module.q_proj), mx.array(module.kv_proj))))
 
-  # Let nn.quantize() create the quantized structure.
+  # Create quantized layer structure across Dense, EinsumDense, and Attention.
   print(f"\nSetting up quantized layers (bits={bits}, group_size={group_size})...")
-  nn.quantize(model, group_size=group_size, bits=bits)
+  quantize_model(model, group_size=group_size, bits=bits)
 
   # Now override packed weights with GPTQ-optimized values.
   for name, module, inner_ref, layer_type, float_w in layer_info:
     H = hessians[name]
 
     if layer_type == 'dense':
-      # inner_ref._linear is now QuantizedLinear (same object, transformed).
-      linear = getattr(inner_ref, '_linear', None)
+      # inner_ref.linear is now QuantizedLinear (same object, transformed).
+      linear = getattr(inner_ref, 'linear', None)
       if linear is None:
         continue
       W = float_w
@@ -506,13 +486,17 @@ def gptq_adjust_weights(model, hessians, bits=4, group_size=32, block_size=128):
 
     elif layer_type == 'attention':
       # inner_ref is the attention module; now has qkv_proj_qw/qs/qb.
-      q_proj, kv_proj = float_w
-      # to_quantized() does: q_proj.T and kv_proj.T, then concat along axis=0
-      W_comb = mx.concatenate([q_proj.T, kv_proj.T], axis=0)
+      if isinstance(float_w, tuple):
+        q_proj, kv_proj = float_w
+        W_comb = mx.concatenate([q_proj.T, kv_proj.T], axis=0)
+        shape_desc = f"q={q_proj.shape} kv={kv_proj.shape}"
+      else:
+        W_comb = float_w.T
+        shape_desc = f"qkv={float_w.shape}"
       if W_comb.shape[1] % group_size != 0:
         print(f"  [skip] {name} (attn): not divisible by group_size")
         continue
-      print(f"  [GPTQ] {name} (attn): q={q_proj.shape} kv={kv_proj.shape}", end=" ")
+      print(f"  [GPTQ] {name} (attn): {shape_desc}", end=" ")
       packed, scales, biases = gptq_quantize_weight(
           W_comb, H, bits, group_size, block_size)
       inner_ref.qkv_proj_qw = packed

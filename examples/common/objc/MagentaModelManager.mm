@@ -48,13 +48,7 @@
 }
 
 + (NSString *)defaultModelsDirectory {
-    const char* env = std::getenv("MAGENTA_HOME");
-    if (env && env[0] != '\0') {
-        return [[NSString stringWithUTF8String:env] stringByAppendingPathComponent:@"models"];
-    }
-    NSString* userName = NSUserName();
-    NSString* realHome = NSHomeDirectoryForUser(userName);
-    return [realHome stringByAppendingPathComponent:@"Documents/Magenta/magenta-rt-v2/models"];
+    return [NSString stringWithUTF8String:magentart::paths::get_models_dir().c_str()];
 }
 
 // NSUserDefaults preference keys for the user-selected models directory.

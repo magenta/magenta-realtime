@@ -1,6 +1,6 @@
-# Magenta RealTime 2 documentation
+# Magenta RealTime documentation
 
-This directory holds the Sphinx source for the Magenta RealTime 2
+This directory holds the Sphinx source for the Magenta RealTime
 documentation site, published to GitHub Pages by
 [`.github/workflows/docs.yml`](../.github/workflows/docs.yml) on every push to
 `main` that touches `docs/`.
