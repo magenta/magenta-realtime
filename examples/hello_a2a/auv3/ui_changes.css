@@ -1,0 +1,22 @@
+/* Save Audio: the DAW records the plugin's output. The buttons around it
+   stay where they are. */
+button[aria-label='Save audio'] {
+  display: none !important;
+}
+
+/* MIDI Map: the DAW maps MIDI to the plugin's parameters. The toolbar closes
+   up, so Save Preset moves into its place. */
+button[aria-label='MIDI map'] {
+  display: none !important;
+}
+
+/* Input and output devices and the input channel, below the display and in
+   Direct Input Calibration: the DAW routes the track's audio. They keep
+   their space, so everything around them stays where it is in the app. */
+#input-device,
+#input-channels,
+#output-device,
+#calibration-input-device,
+#calibration-output-device {
+  visibility: hidden !important;
+}
