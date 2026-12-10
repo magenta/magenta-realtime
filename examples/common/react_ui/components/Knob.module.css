@@ -1,0 +1,58 @@
+.knobContainer {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.knobSvg {
+  touch-action: none;
+  flex-shrink: 0;
+}
+
+.noPointerEvents {
+  pointer-events: none;
+}
+
+.hitArea {
+  cursor: grab;
+  pointer-events: auto;
+}
+
+.infoColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.labelRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.label {
+  color: #fff;
+  opacity: 0.7;
+  font-family: 'Google Sans', sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: normal;
+  letter-spacing: 0.56px;
+  white-space: nowrap;
+}
+
+.infoIcon {
+  font-size: 13px !important;
+  opacity: 0.3;
+  cursor: help;
+  color: #fff;
+}
+
+.valueText {
+  font-family: 'Google Sans', sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: normal;
+}

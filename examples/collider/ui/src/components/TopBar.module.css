@@ -1,0 +1,27 @@
+.transportWrapper {
+  position: fixed;
+  top: var(--app-padding);
+  left: var(--app-padding);
+  z-index: 10;
+  color: #fff;
+}
+
+.modelSelectorWrapper {
+  position: fixed;
+  top: var(--app-padding);
+  right: var(--app-padding);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #fff;
+}
+
+.settingsButton {
+  width: 40px !important;
+  height: 40px !important;
+}
+
+.settingsIcon {
+  font-size: 20px !important;
+}

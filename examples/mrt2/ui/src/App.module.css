@@ -1,0 +1,165 @@
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  color: var(--color-fg);
+  overflow: hidden;
+  position: relative;
+  background-color: var(--color-bg);
+}
+
+.fadeOverlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background-color: #1a1a1d;
+  z-index: 99999;
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 0.2s ease-in-out;
+}
+
+.fadeOverlayHidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.bugReport {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  opacity: 0.1;
+  cursor: help;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+}
+
+.bugReportIcon {
+  font-size: 13px;
+  color: #FFF;
+}
+
+.topSection {
+  flex: 1;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.rightColumn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+  padding: 20px;
+  gap: 28px;
+}
+
+.lowerRow {
+  flex: 1;
+  display: flex;
+  gap: 18px;
+  min-height: 0;
+}
+
+.bottomBar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: stretch;
+  height: 90px;
+  box-sizing: border-box;
+  padding: 8px 16px;
+  background: #202124;
+  gap: 16px;
+}
+
+.transportSection {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.meterSection {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-shrink: 0;
+  height: 100%;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.timingWrapper {
+  margin-bottom: -7px;
+}
+
+.pianoContainer {
+  width: 682px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+.pianoHeader {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: relative;
+}
+
+/* Cancels the dropdown's left padding so its content lines up with the keys. */
+.midiSelector {
+  margin-left: -16px;
+}
+
+/* Cancels the dropdown's right padding so it lines up with the panel edge. */
+.modelSelector {
+  margin-right: -16px;
+}
+
+.octaveRocker {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.octaveLabel {
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 24px;
+  text-align: center;
+  font-family: 'Google Sans', system-ui, sans-serif;
+  letter-spacing: 0.5px;
+  opacity: 0.7;
+}
+
+.octaveIcon {
+  font-size: 16px;
+}
+
+.keyboardWrapper {
+  flex: 1;
+  margin-top: 6px;
+  min-height: 0;
+  position: relative;
+}
+
+.keyboardWrapperAUv3 {
+  margin-top: 0;
+}
+

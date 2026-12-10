@@ -1,0 +1,41 @@
+.dial {
+  position: relative;
+  flex-shrink: 0;
+  touch-action: none;
+  cursor: grab;
+}
+
+.static,
+.moving {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+/* Own compositing layer, so redrawing the moving parts never repaints the
+   blurs. */
+.static {
+  will-change: transform;
+}
+
+.moving {
+  position: absolute;
+  inset: 0;
+}
+
+.multiply {
+  mix-blend-mode: multiply;
+}
+
+.dimmed .static,
+.dimmed .moving {
+  opacity: 0.5;
+}
+
+/* Positioned inline at the design's center. */
+.center {
+  position: absolute;
+  display: flex;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}

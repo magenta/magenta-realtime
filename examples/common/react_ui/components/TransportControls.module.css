@@ -1,0 +1,44 @@
+.playButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: none;
+  background: #fff;
+  color: #000;
+  padding: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  &.dawPlaying {
+    background: #ff7a00;
+    animation: magenta-pulse 2s infinite ease-in-out;
+  }
+}
+
+.playIcon {
+  font-size: 28px;
+}
+
+.container {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.resetButton {
+  width: 40px;
+  height: 40px;
+}
+
+.resetIcon {
+  font-size: 20px !important;
+}
+

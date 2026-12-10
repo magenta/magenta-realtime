@@ -1,0 +1,73 @@
+.bottomBar {
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.inputWrapper {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 4px 0 0;
+  background-color: var(--color-raised);
+  border-radius: 5px;
+  color: var(--color-fg);
+  font-family: 'Google Sans', system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  min-width: 0;
+}
+
+.inputWrapper:hover {
+  background-color: #424346;
+}
+
+.input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 14px 16px;
+  font-size: 13px;
+  color: inherit;
+  font-family: inherit;
+  min-width: 0;
+}
+
+.input::placeholder {
+  color: var(--color-muted, #80868b);
+}
+
+.inputActions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.actionIconBtn {
+  width: 36px !important;
+  height: 36px !important;
+  color: var(--color-muted) !important;
+  background-color: transparent !important;
+  border: none !important;
+  transition: all 0.2s ease-in-out !important;
+}
+
+.actionIconBtn:hover {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+}
+
+.uploadBtn {
+  margin-right: 4px !important;
+}
+
+.addBtn {
+  width: 36px !important;
+  height: 36px !important;
+  background: var(--color-raised) !important;
+  color: #FFF !important;
+  flex-shrink: 0;
+}

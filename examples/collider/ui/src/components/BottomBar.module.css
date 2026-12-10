@@ -1,0 +1,31 @@
+.bottomBar {
+  display: flex;
+  align-items: center;
+  padding: var(--app-padding);
+  flex-shrink: 0;
+  gap: 12px;
+  position: relative;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+/* Disabled buttons don't receive hover, so the tooltip listens on this wrapper. */
+.tooltipAnchor {
+  display: inline-flex;
+  pointer-events: auto;
+}
+
+.actionButton {
+  width: 40px !important;
+  height: 40px !important;
+  pointer-events: auto;
+}
+
+/* Extra class keeps specificity above MUI's disabled rule, which drops the background. */
+.bottomBar .actionButton:disabled {
+  background-color: var(--color-raised, #36373a);
+}
+
+.actionIcon {
+  font-size: 20px !important;
+}

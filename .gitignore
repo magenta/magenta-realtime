@@ -1,0 +1,32 @@
+# cache/junk
+*.pyc
+.DS_Store
+
+# dev
+.venv/
+node_modules/
+
+# artifacts
+.coverage
+*.npy
+benchmark_build/
+build/
+dist/
+docs/_build/
+outputs/
+
+# agentic
+AGENTS.md
+.gemini/
+
+# IDE
+.idea
+.vscode/*.json
+*.code-workspace
+
+# Temporary comparison builds
+examples/mrt2/auv3/legacy/
+build_mc_*/
+
+# Lock files are not committed; pyproject.toml is the source of truth.
+uv.lock

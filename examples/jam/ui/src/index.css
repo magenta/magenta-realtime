@@ -1,0 +1,45 @@
+@import '../../../common/react_ui/styles/shared.css';
+
+body {
+  font-family: 'Google Sans Text', system-ui, sans-serif;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  -webkit-font-smoothing: antialiased;
+  background-color: #000;
+  color: var(--color-fg);
+}
+* {
+  user-select: none;
+  -webkit-user-select: none;
+}
+input, textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(27, 28, 23, 0.15);
+  border-radius: 3px;
+}
+
+/* ─── Drag Cursor Override ─────────────────────────────────── */
+body.cursor-none,
+body.cursor-none * {
+  cursor: none !important;
+}
+
+body.cursor-grabbing,
+body.cursor-grabbing * {
+  cursor: grabbing !important;
+}
+

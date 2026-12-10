@@ -1,0 +1,24 @@
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  --dropdown-font-size: 11px;
+}
+
+.dropdowns {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns:
+    minmax(0, 0.75fr)
+    minmax(0, 1fr) 
+    minmax(0, 0.6fr) 
+    minmax(0, 1fr);
+  gap: 6px;
+}
+
+/* Wraps a dropdown for its error anchor; may shrink like the dropdowns. */
+.cell {
+  min-width: 0;
+}

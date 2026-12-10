@@ -1,0 +1,225 @@
+@import '../../../common/react_ui/styles/shared.css';
+@import url('https://fonts.googleapis.com/css2?family=Electrolize&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Google+Sans+Code&display=swap');
+
+:root {
+  --a2a-sand-100: #ece9e5;
+  --a2a-sand-150: #e7e1dd;
+  --a2a-sand-200: #e4dfd9;
+  --a2a-sand-400: #c8c2bc;
+  --a2a-gray-400: #a3a3a5;
+  --a2a-gray-600: #5f6368;
+  --a2a-gray-800: #343432;
+  --a2a-gray-850: #252523;
+  --a2a-gray-900: #1C1C1B;
+  --a2a-gray-950: #111013;
+  --a2a-red: #ef4444;
+  --a2a-orange: #fb7638;
+  --a2a-yellow: #ffc23c;
+  --a2a-green: #009954;
+  --a2a-lcd-font: 'Electrolize', system-ui, sans-serif;
+  --a2a-mono-font: 'Google Sans Mono', 'Google Sans Code', ui-monospace, monospace;
+}
+
+html {
+  background: var(--a2a-sand-100);
+  font-family: 'Google Sans', system-ui, sans-serif;
+  font-size: 12px;
+}
+
+* {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input:not([type]),
+input[type='text'],
+input[type='number'],
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+#root,
+fieldset,
+form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+fieldset {
+  border: 1px solid var(--a2a-sand-400);
+  border-radius: 16px;
+  margin: 0;
+  padding: 8px 12px 12px;
+  /* WebKit counts the legend toward a fieldset's gap, leaving extra space at the bottom. */
+  gap: 0;
+}
+
+fieldset > :not(legend) + * {
+  margin-top: 8px;
+}
+
+/* Kitchen sink only: undoes shared.css's reset so its native controls still
+   look like controls. Remove with the kitchen sink. */
+button, select, input {
+  background-color: revert;
+  background-image: revert;
+  border-width: revert;
+  border-style: revert;
+  border-color: revert;
+  padding: revert;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+legend {
+  padding: 0 8px;
+}
+
+label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+p,
+dl,
+pre {
+  margin: 0;
+}
+
+output {
+  font-family: ui-monospace, monospace;
+}
+
+.row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Small caps for legends, captions and tabs. */
+legend,
+.caption,
+.textButton {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+legend,
+.caption {
+  color: var(--a2a-gray-400);
+}
+
+.textButton {
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.textButton:hover {
+  background: color-mix(in srgb, var(--a2a-gray-400) 35%, transparent);
+}
+
+.textButton[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--a2a-gray-400) 60%, transparent);
+  color: var(--a2a-gray-900);
+}
+
+/* A `.textButton` in a row of tabs, 4px apart. */
+.tab {
+  position: relative;
+}
+
+/* Horizontally half the gap, so neighbours' hit areas don't overlap. */
+.tab::before {
+  content: '';
+  position: absolute;
+  inset: -6px -2px;
+}
+
+.tab[aria-pressed='true'] {
+  background: var(--a2a-yellow);
+  color: var(--a2a-gray-900);
+}
+
+.panel {
+  box-sizing: border-box;
+  border-radius: 13px;
+  color: white;
+  -webkit-font-smoothing: antialiased;
+}
+
+.panelOutset {
+  background: linear-gradient(#1c1c1b, #181818);
+}
+
+/* Dark button inside a .panel. Width, height and padding come from each
+   button's own class. The lighting follows the Figma export: lit from above,
+   shadow cast down and to the right. */
+.panelButton {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: linear-gradient(#2d2d2b, #242423);
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.025),
+    inset 0 1px 1px rgb(255 255 255 / 0.075),
+    inset 0 -1px 1px rgb(0 0 0 / 0.35),
+    2px 3px 5px rgb(0 0 0 / 0.65);
+  color: #c4c4c7;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+
+  &:hover:not(:disabled) {
+    background: linear-gradient(#373735, #2e2e2c);
+  }
+
+  /* Recessed: while clicked, or while a toggle is on. */
+  &:active:not(:disabled),
+  &[aria-pressed='true'] {
+    background: linear-gradient(#171716, #21211f);
+    box-shadow:
+      inset 0 0 0 0.5px rgb(0 0 0 / 0.65),
+      inset 0 1px 5px rgb(0 0 0 / 0.8),
+      inset -1px -1px 2px rgb(255 255 255 / 0.045),
+      0 1px 1px rgb(255 255 255 / 0.045);
+    color: #dedede;
+  }
+
+  &[aria-pressed='true']:hover:not(:active) {
+    background: linear-gradient(#222221, #2c2c2a);
+  }
+
+  &:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+}
+
+/* A control the loaded model doesn't support. */
+.unavailable {
+  opacity: 0.4;
+  pointer-events: none;
+}

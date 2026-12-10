@@ -1,0 +1,93 @@
+:root {
+  --slider-enter-duration: 500ms;
+  --slider-enter-easing: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --slider-enter-delay: 3000ms;
+  --slider-fade-duration: 100ms;
+}
+
+.dock {
+  position: absolute;
+  bottom: calc(var(--app-padding) + 1px);
+  right: 140px;
+  transform: translateY(200%);
+  max-width: 260px;
+  width: 100%;
+  z-index: 10;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow: visible;
+  opacity: 0;
+  transition:
+    transform var(--slider-enter-duration) var(--slider-enter-easing) var(--slider-enter-delay),
+    opacity var(--slider-enter-duration) ease var(--slider-enter-delay);
+
+  &.visible {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.collisionButton {
+  width: 32px !important;
+  height: 32px !important;
+  color: #fff !important;
+  margin-right: 11px !important;
+  flex-shrink: 0;
+
+  &.collisionsActive {
+    color: #71fade !important;
+  }
+}
+
+.collisionIconSvg {
+  overflow: visible;
+}
+
+.collisionIconText {
+  font-size: 20px;
+}
+
+.icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.slider {
+  flex: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 20px;
+  border-radius: 10px;
+  outline: none;
+  background: var(--color-raised);
+  cursor: grab;
+
+  &::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #fff;
+    border: none;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  }
+
+  &.speedZero::-webkit-slider-thumb {
+    animation: pulseWarn 1.5s linear infinite;
+  }
+}
+
+@keyframes pulseWarn {
+  0%, 100% {
+    background: #fff;
+  }
+  50% {
+    background: #fff4;
+  }
+}

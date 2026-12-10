@@ -1,0 +1,109 @@
+/* The stroke is the last shadow, not a border, so the highlights paint over it. */
+.button {
+  --stroke: var(--a2a-sand-400);
+  --highlight: rgb(255 255 255 / 0.56);
+  --pressed-shade: #9e9ea2;
+
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 13px;
+  border: none;
+  border-radius: 7px;
+  background: linear-gradient(#f8f4f0, #ede9e4);
+  box-shadow:
+    0 2px 3px rgb(0 0 0 / 0.12),
+    0 -1px 2px rgb(255 255 255 / 0.4),
+    inset 0 2px 2px var(--highlight),
+    inset 0 -1px 2px rgb(0 0 0 / 0.1),
+    inset 0 0 0 1px var(--stroke);
+  color: #444746;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+
+  & svg {
+    font-size: 16px;
+  }
+
+  /* The same gradient and stroke, each 6% closer to white. */
+  &:hover:not(:disabled) {
+    --stroke: #cbc6c0;
+
+    background: linear-gradient(#f8f5f1, #eeeae6);
+    color: #80868b;
+  }
+
+  &:active:not(:disabled) {
+    box-shadow:
+      inset 0 1px 2px var(--pressed-shade),
+      inset 0 0 0 1px var(--stroke);
+    color: #fb7b3f;
+    transform: translateY(1px);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+}
+
+.iconOnly {
+  width: 38px;
+  padding: 0;
+}
+
+/* MUI icons have built-in space around the glyph. */
+.withIcon {
+  padding-left: 9px;
+}
+
+/* A softer highlight so it doesn't wash out the orange. */
+.primary {
+  --stroke: #d65d24;
+  --highlight: rgb(255 255 255 / 0.2);
+  --pressed-shade: #b8501f;
+
+  background: linear-gradient(#fc8448, #f26f31);
+  color: #fff;
+
+  &:hover:not(:disabled) {
+    --stroke: #d96731;
+
+    background: linear-gradient(#fc8b53, #f3783d);
+    color: #fff;
+  }
+
+  &:active:not(:disabled) {
+    color: #fff;
+  }
+}
+
+/* Primary's stroke and pressed shade, so the edges stay orange. */
+.selected {
+  --stroke: #d65d24;
+  --pressed-shade: #b8501f;
+
+  background: var(--a2a-orange);
+  box-shadow:
+    inset 0 1px 2px var(--pressed-shade),
+    inset 0 0 0 1px var(--stroke);
+  color: var(--a2a-sand-100);
+  transform: translateY(1px);
+
+  &:hover:not(:disabled) {
+    --stroke: #d65d24;
+
+    background: #fc8c58;
+    color: var(--a2a-sand-100);
+  }
+
+  &:active:not(:disabled) {
+    background: #e86a2f;
+    color: var(--a2a-sand-100);
+  }
+}

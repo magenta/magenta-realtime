@@ -1,0 +1,73 @@
+.container {
+  flex: 1 1 0px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.actionButton {
+  width: 44px !important;
+  height: 44px !important;
+}
+
+.actionIcon {
+  font-size: 20px !important;
+}
+
+.playButton {
+  width: 63px !important;
+  height: 44px !important;
+  border-radius: 8px !important;
+  background-color: #FFF !important;
+  color: #000 !important;
+  border-bottom: 1.5px solid #ddd !important;
+  transition: opacity 0.15s ease !important;
+}
+
+.playButton:hover {
+  background-color: #FFF !important;
+  color: #000 !important;
+  opacity: 0.9 !important;
+}
+
+.playButton:disabled {
+  background-color: rgba(255, 255, 255, 0.3) !important;
+  color: rgba(0, 0, 0, 0.3) !important;
+}
+
+.playIcon {
+  font-size: 24px !important;
+}
+
+.sliderSection {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.sliderLabel {
+  font-family: 'Google Sans Text', system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  color: #1B1C17;
+  margin-bottom: 8px;
+  letter-spacing: 0.3px;
+}
+
+.sliders {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}

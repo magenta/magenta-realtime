@@ -1,0 +1,48 @@
+.root {
+  position: relative;
+}
+
+.tray {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 1;
+  width: 200px;
+  padding: 14px 12px;
+  border: 1px solid var(--a2a-sand-150);
+  border-radius: 5px;
+  background: var(--a2a-sand-100);
+}
+
+.muted,
+.muted:hover:not(:disabled),
+.muted:active:not(:disabled) {
+  background: var(--a2a-red);
+  box-shadow: none;
+  color: var(--a2a-sand-100);
+}
+
+/* --fill (set inline) is how far the orange part of the track reaches. */
+.slider {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 0;
+  border: 1px solid #c9c3be;
+  border-radius: 4px;
+  background: linear-gradient(
+    to right,
+    var(--a2a-orange) var(--fill),
+    #444 var(--fill)
+  );
+  cursor: pointer;
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--a2a-orange);
+  }
+}

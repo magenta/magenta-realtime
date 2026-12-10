@@ -1,0 +1,85 @@
+/* `.sidebar input` pins inputs to 100%, so the width has to animate here. */
+.root {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--a2a-gray-950);
+  color: var(--a2a-gray-400);
+  transition:
+    width 300ms ease,
+    border-color 300ms ease;
+}
+
+.open {
+  width: 160px;
+  border-color: rgb(255 255 255 / 0.05);
+}
+
+.button {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+}
+
+.clearButton:hover,
+.root:not(.open) .openButton:hover {
+  background-color: color-mix(in srgb, var(--a2a-gray-400) 35%, transparent);
+}
+
+/* The padding shrinks the painted circle, not the button. */
+.clearButton {
+  box-sizing: border-box;
+  padding: 2px;
+  background-clip: content-box;
+}
+
+.openButton {
+  position: relative;
+}
+
+.open .openButton {
+  cursor: default;
+}
+
+/* A hit area 3px past the circle on every side. Only the field is clipped,
+   so this can reach outside the pill. */
+.openButton::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+}
+
+/* Clips the clear button while the field is still too narrow for it. */
+.field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.field input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}

@@ -1,0 +1,128 @@
+name: CLI, C++ Benchmark, and Core Build Tests
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - '.gitignore'
+  pull_request:
+    branches: [ main, 'patch-**' ]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - '.gitignore'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-mlx:
+    runs-on: macos-15
+
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+    - name: Set up uv
+      uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3.2.4
+      with:
+        enable-cache: true
+        cache-dependency-glob: ""
+
+    - name: Set up Python
+      run: uv python install 3.12
+
+    - name: Create Virtual Environment and Install
+      run: |
+        uv venv --python 3.12
+        source .venv/bin/activate
+        uv pip install -e ".[mlx,dev]"
+        uv pip install "cmake<3.28"
+
+    - name: Export Models for C++ Benchmark
+      run: |
+        source .venv/bin/activate
+        mrt mlx export --output-dir=outputs/exported_models --skip-restore --output-name=cpp_benchmark_mrt2_tiny --model=mrt2_tiny --num-cfgs=0 --bits=8 --num-codebooks=2
+    - name: CMake Configure
+      run: |
+        source .venv/bin/activate
+        uv run cmake core/src/benchmark -B benchmark_build
+
+    - name: Compile C++ Benchmark
+      run: |
+        source .venv/bin/activate
+        uv run cmake --build benchmark_build --target benchmark_mlxfn -j$(sysctl -n hw.ncpu)
+
+    - name: Run C++ Benchmark
+      # On CPU: GitHub-hosted macOS runners hit Metal GPU timeouts
+      # (kIOGPUCommandBufferCallbackErrorTimeout) on their virtual GPU.
+      env:
+        MRT_BENCH_CPU: "1"
+      run: ./benchmark_build/benchmark_mlxfn outputs/exported_models/cpp_benchmark_mrt2_tiny 2 0
+
+    - name: Download small checkpoint for tests
+      run: |
+        source .venv/bin/activate
+        mrt models init --source gcs
+        mrt checkpoints download mrt2_small --source gcs
+
+    - name: Run tests with coverage
+      run: |
+        source .venv/bin/activate
+        pytest tests/ --cov=magenta_rt --cov-report=xml --cov-report=term
+
+    - name: Upload coverage report
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: coverage-report
+        path: coverage.xml
+
+  build-examples:
+    name: Build All Examples
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+    - name: Set up Node
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      with:
+        node-version: '20'
+
+    - name: Install, Build and Test TypeScript Workspaces
+      run: |
+        cd examples
+        npm install
+        npm run build --workspaces --if-present
+        npm test --workspaces --if-present
+
+    - name: Install cmake
+      run: brew install cmake
+
+    - name: Configure CMake
+      run: cmake . -B build -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+
+    - name: Compile and Run NumpyRandomState C++ Unit Test
+      # Note: This test is fully self-contained and has no external model/resource dependencies.
+      run: |
+        cmake --build build --target numpy_random_state_test -j$(sysctl -n hw.ncpu)
+        ./build/core/numpy_random_state_test
+
+    - name: Build C++ Core and Examples
+      run: |
+        cmake --build build --target \
+          magentart_core \
+          hello_mrt2 \
+          mrt2_au \
+          mrt2_au_app \
+          mrt2_standalone \
+          mrt2_jam \
+          mrt2_collider \
+          mrt2_max \
+          mrt2_pd \
+          mrt2_sc \
+          -j$(sysctl -n hw.ncpu)

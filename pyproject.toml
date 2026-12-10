@@ -1,0 +1,80 @@
+[project]
+name = "magenta-rt"
+description = "Real-time music generation models."
+readme = "README.md"
+keywords = ["music", "generation", "real-time", "audio", "mlx", "jax", "pytorch", "depthformer"]
+requires-python = ">=3.12"
+license = {text = "Apache-2.0"}
+authors = [{name = "Google LLC"}]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Sound/Audio",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dynamic = ["version"]
+
+dependencies = [
+    "ai-edge-litert",
+    "click",
+    "numpy",
+    "scipy",
+    "einops",
+    "safetensors",
+    "sequence-layers>=0.3",
+    "google-cloud-storage",
+    "huggingface_hub",
+    "simple-term-menu",
+    "librosa",
+    "resampy",
+    "sentencepiece",
+    "soundfile",
+]
+
+[project.urls]
+Repository = "https://github.com/magenta/magenta-realtime"
+Issues = "https://github.com/magenta/magenta-realtime/issues"
+
+[project.optional-dependencies]
+jax = ["jax", "flax", "optax", "jaxtyping", "typing_extensions"]
+torch = ["torch>=2.4"]
+mlx = ["mlx==0.32.1", "sequence-layers[mlx]>=0.3", "flax", "typing_extensions"]
+dev = ["jupyter", "ipython", "pytest", "matplotlib", "pytest-cov"]
+
+# Listener-eval bulk generation
+eval = [
+    "pandas",
+]
+
+[project.scripts]
+mrt = "magenta_rt.cli:main"
+
+[build-system]
+requires = ["flit_core >= 3.12.0, <4"]
+build-backend = "flit_core.buildapi"
+
+# ---------------------------------------------------------------------------
+# Tool configuration
+# ---------------------------------------------------------------------------
+
+[tool.flit.module]
+name = "magenta_rt"
+
+[tool.flit.sdist]
+exclude = ["core/", "examples/", "tools/", "build/", "scripts/", "tests/", "notebooks/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+
+[tool.pyink]
+line-length = 80
+unstable = true
+pyink-indentation = 2
+pyink-use-majority-quotes = true

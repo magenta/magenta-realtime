@@ -1,0 +1,39 @@
+/* Read by the theme's tooltip and arrow styles. */
+.popper {
+  /* The Play button's darkest stop: darker than --a2a-orange, so white
+     text reads. */
+  --tooltip-bg: #f26f31;
+  --tooltip-max-width: none;
+  --tooltip-pad-y: 7px;
+  --tooltip-pad-x: 10px;
+}
+
+/* The shared theme makes tooltips click-through; a callout has a button. */
+.callout {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+/* Reaches out over the tooltip's padding, so everything right of the message
+   is the hit area. */
+.close {
+  display: flex;
+  flex-shrink: 0;
+  align-self: stretch;
+  align-items: center;
+  margin: calc(-1 * var(--tooltip-pad-y)) calc(-1 * var(--tooltip-pad-x))
+    calc(-1 * var(--tooltip-pad-y)) 0;
+  padding: 0 var(--tooltip-pad-x) 0 8px;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 14px;
+  opacity: 0.7;
+  cursor: pointer;
+
+  &:hover {
+    opacity: 1;
+  }
+}

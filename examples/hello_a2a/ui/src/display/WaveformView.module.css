@@ -1,0 +1,8 @@
+/* Positioned over its parent rather than sized by content, so its pixel size
+   (set from its CSS size) can't feed back into the layout. */
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
