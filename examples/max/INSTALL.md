@@ -2,7 +2,8 @@
 
 ## Download the models
 
-The plugins expect models to be downloaded into ~/Documents/Magenta/
+The plugins expect the resources and models to be downloaded into
+`~/Documents/Magenta/magenta-rt-v3/` (`resources/` and `models/`).
 
 Do one of the following:
 

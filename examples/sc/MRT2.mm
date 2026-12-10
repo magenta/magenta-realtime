@@ -178,14 +178,15 @@ extern "C" {
 
 void MRT2_cmd_assets(Unit* u, sc_msg_iter* args) {
     auto* unit = reinterpret_cast<MRT2UGen*>(u);
-    const char* dir = args->gets();
-    if (!dir || !*dir) {
+    const char* dir_arg = args->gets();
+    if (!dir_arg || !*dir_arg) {
         Print("MRT2: assets requires a directory path\n");
         return;
     }
-    Print("MRT2: loading assets from %s\n", dir);
+    const std::string dir = magentart::paths::expand_user(dir_arg);
+    Print("MRT2: loading assets from %s\n", dir.c_str());
     @autoreleasepool {
-        unit->assets_loaded = unit->engine->init_assets(dir);
+        unit->assets_loaded = unit->engine->init_assets(dir.c_str());
         if (!unit->assets_loaded) {
             Print("MRT2: failed to init assets\n");
             for (const auto& log : unit->engine->get_logs()) {
@@ -199,14 +200,15 @@ void MRT2_cmd_assets(Unit* u, sc_msg_iter* args) {
 
 void MRT2_cmd_model(Unit* u, sc_msg_iter* args) {
     auto* unit = reinterpret_cast<MRT2UGen*>(u);
-    const char* path = args->gets();
-    if (!path || !*path) {
+    const char* path_arg = args->gets();
+    if (!path_arg || !*path_arg) {
         Print("MRT2: model requires a path to a .mlxfn file\n");
         return;
     }
-    Print("MRT2: loading model %s\n", path);
+    const std::string path = magentart::paths::expand_user(path_arg);
+    Print("MRT2: loading model %s\n", path.c_str());
     @autoreleasepool {
-        unit->model_loaded = unit->engine->load_model(path);
+        unit->model_loaded = unit->engine->load_model(path.c_str());
         if (!unit->model_loaded) {
             Print("MRT2: failed to load model\n");
             for (const auto& log : unit->engine->get_logs()) {
@@ -333,12 +335,13 @@ void MRT2_cmd_pca(Unit* u, sc_msg_iter* args) {
 
 void MRT2_cmd_pcafile(Unit* u, sc_msg_iter* args) {
     auto* unit = reinterpret_cast<MRT2UGen*>(u);
-    const char* path = args->gets();
-    if (!path) {
+    const char* path_arg = args->gets();
+    if (!path_arg) {
         Print("MRT2: pcafile requires a path\n");
         return;
     }
-    bool ok = unit->engine->load_pca_file(path);
+    const std::string path = magentart::paths::expand_user(path_arg);
+    bool ok = unit->engine->load_pca_file(path.c_str());
     if (!ok) Print("MRT2: pca file load failed\n");
     else     Print("MRT2: pca file loaded (%d components, %d centroids)\n",
                    unit->engine->pca_component_count(), unit->engine->pca_centroid_count());

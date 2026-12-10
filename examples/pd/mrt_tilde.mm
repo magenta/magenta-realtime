@@ -106,9 +106,9 @@ void* mrt_new(t_symbol*, int argc, t_atom* argv) {
         // Optional creation args: [assets_dir] [model_path] (mirrors Max external).
         // If no assets_dir is provided, default to ~/Documents/Magenta/magenta-rt-v3/resources.
         if (argc >= 1 && argv[0].a_type == A_SYMBOL) {
-            const char* dir = atom_getsymbol(&argv[0])->s_name;
-            post("mrt2~: loading assets from %s", dir);
-            x->assets_loaded = x->engine->init_assets(dir);
+            const std::string dir = magentart::paths::expand_user(atom_getsymbol(&argv[0])->s_name);
+            post("mrt2~: loading assets from %s", dir.c_str());
+            x->assets_loaded = x->engine->init_assets(dir.c_str());
             if (!x->assets_loaded) {
                 pd_error(x, "mrt2~: failed to init assets");
                 for (const auto& log : x->engine->get_logs()) {
@@ -127,9 +127,9 @@ void* mrt_new(t_symbol*, int argc, t_atom* argv) {
             }
         }
         if (argc >= 2 && argv[1].a_type == A_SYMBOL) {
-            const char* mpath = atom_getsymbol(&argv[1])->s_name;
-            post("mrt2~: loading model from %s", mpath);
-            x->model_loaded = x->engine->load_model(mpath);
+            const std::string mpath = magentart::paths::expand_user(atom_getsymbol(&argv[1])->s_name);
+            post("mrt2~: loading model from %s", mpath.c_str());
+            x->model_loaded = x->engine->load_model(mpath.c_str());
             if (!x->model_loaded) {
                 pd_error(x, "mrt2~: failed to load model");
                 for (const auto& log : x->engine->get_logs()) {
@@ -213,10 +213,10 @@ void mrt_assets(t_mrt* x, t_symbol*, int argc, t_atom* argv) {
         pd_error(x, "mrt2~: assets requires a directory path");
         return;
     }
-    const char* dir = atom_getsymbol(&argv[0])->s_name;
-    post("mrt2~: loading assets from %s", dir);
+    const std::string dir = magentart::paths::expand_user(atom_getsymbol(&argv[0])->s_name);
+    post("mrt2~: loading assets from %s", dir.c_str());
     @autoreleasepool {
-        x->assets_loaded = x->engine->init_assets(dir);
+        x->assets_loaded = x->engine->init_assets(dir.c_str());
         if (!x->assets_loaded) {
             pd_error(x, "mrt2~: failed to init assets");
             for (const auto& log : x->engine->get_logs()) {
@@ -233,10 +233,10 @@ void mrt_model(t_mrt* x, t_symbol*, int argc, t_atom* argv) {
         pd_error(x, "mrt2~: model requires a path to a .mlxfn file");
         return;
     }
-    const char* path = atom_getsymbol(&argv[0])->s_name;
-    post("mrt2~: loading model %s", path);
+    const std::string path = magentart::paths::expand_user(atom_getsymbol(&argv[0])->s_name);
+    post("mrt2~: loading model %s", path.c_str());
     @autoreleasepool {
-        x->model_loaded = x->engine->load_model(path);
+        x->model_loaded = x->engine->load_model(path.c_str());
         if (!x->model_loaded) {
             pd_error(x, "mrt2~: failed to load model");
             for (const auto& log : x->engine->get_logs()) {
@@ -377,8 +377,8 @@ void mrt_pcafile(t_mrt* x, t_symbol*, int argc, t_atom* argv) {
         pd_error(x, "mrt2~: pcafile requires a path");
         return;
     }
-    const char* path = atom_getsymbol(&argv[0])->s_name;
-    bool ok = x->engine->load_pca_file(path);
+    const std::string path = magentart::paths::expand_user(atom_getsymbol(&argv[0])->s_name);
+    bool ok = x->engine->load_pca_file(path.c_str());
     if (!ok) pd_error(x, "mrt2~: pca file load failed");
     else post("mrt2~: pca file loaded (%d components, %d centroids)",
               x->engine->pca_component_count(), x->engine->pca_centroid_count());
