@@ -86,6 +86,13 @@ bool is_valid_model_dir(const std::string& dir_path);
 /// Returns empty string if not found.
 std::string find_mlxfn_in_dir(const std::string& dir_path);
 
+/// Expands a leading "~" ("~" or "~/...") to the user's home directory.
+/// Max, Pd and SuperCollider pass path symbols through verbatim (no shell
+/// expansion), so the live-coding externals run user-supplied paths such as
+/// "~/Documents/Magenta/magenta-rt-v3/resources" through this before handing
+/// them to the engine. Any other path is returned unchanged.
+std::string expand_user(const std::string& path);
+
 }  // namespace paths
 }  // namespace magentart
 

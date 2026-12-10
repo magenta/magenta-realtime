@@ -134,6 +134,12 @@ bool is_valid_model_dir(const std::string& dir_path) {
     return !find_mlxfn_in_dir(dir_path).empty();
 }
 
+std::string expand_user(const std::string& path) {
+    if (path.empty() || path[0] != '~') return path;
+    if (path.size() > 1 && path[1] != '/') return path;  // "~user/..." isn't supported.
+    return get_home_dir() + path.substr(1);
+}
+
 std::vector<ModelInfo> list_available_models() {
     std::vector<ModelInfo> models;
     std::string models_root = get_models_dir();

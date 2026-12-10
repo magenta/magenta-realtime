@@ -132,9 +132,9 @@ void* mrt_new(t_symbol* s, long argc, t_atom* argv) {
         // Optional args: [assets_dir] [model_path]
         // If no args are given, auto-load from ~/Documents/Magenta/magenta-rt-v3/.
         if (argc >= 1 && atom_gettype(argv) == A_SYM) {
-            const char* dir = atom_getsym(argv)->s_name;
-            post("mrt2~: loading assets from %s", dir);
-            x->assets_loaded = x->engine->init_assets(dir);
+            const std::string dir = magentart::paths::expand_user(atom_getsym(argv)->s_name);
+            post("mrt2~: loading assets from %s", dir.c_str());
+            x->assets_loaded = x->engine->init_assets(dir.c_str());
             if (!x->assets_loaded) {
                 object_error(reinterpret_cast<t_object*>(x), "mrt2~: failed to init assets");
                 for (const auto& log : x->engine->get_logs()) {
@@ -153,9 +153,9 @@ void* mrt_new(t_symbol* s, long argc, t_atom* argv) {
             }
         }
         if (argc >= 2 && atom_gettype(argv + 1) == A_SYM) {
-            const char* mpath = atom_getsym(argv + 1)->s_name;
-            post("mrt2~: loading model from %s", mpath);
-            x->model_loaded = x->engine->load_model(mpath);
+            const std::string mpath = magentart::paths::expand_user(atom_getsym(argv + 1)->s_name);
+            post("mrt2~: loading model from %s", mpath.c_str());
+            x->model_loaded = x->engine->load_model(mpath.c_str());
             if (!x->model_loaded) {
                 object_error(reinterpret_cast<t_object*>(x), "mrt2~: failed to load model");
                 for (const auto& log : x->engine->get_logs()) {
@@ -248,15 +248,15 @@ void mrt_assets(t_mrt* x, t_symbol*, long argc, t_atom* argv) {
         object_error(reinterpret_cast<t_object*>(x), "mrt2~: assets requires a directory path");
         return;
     }
-    const char* dir = atom_getsym(argv)->s_name;
-    post("mrt2~: loading assets from %s", dir);
+    const std::string dir = magentart::paths::expand_user(atom_getsym(argv)->s_name);
+    post("mrt2~: loading assets from %s", dir.c_str());
     @autoreleasepool {
         MaxPostStreamBuf cout_buf("mrt2~: ");
         MaxPostStreamBuf cerr_buf("mrt2~: ERROR: ");
         std::streambuf* old_cout = std::cout.rdbuf(&cout_buf);
         std::streambuf* old_cerr = std::cerr.rdbuf(&cerr_buf);
 
-        x->assets_loaded = x->engine->init_assets(dir);
+        x->assets_loaded = x->engine->init_assets(dir.c_str());
         if (!x->assets_loaded) {
             object_error(reinterpret_cast<t_object*>(x), "mrt2~: failed to init assets");
             for (const auto& log : x->engine->get_logs()) {
@@ -276,15 +276,15 @@ void mrt_model(t_mrt* x, t_symbol*, long argc, t_atom* argv) {
         object_error(reinterpret_cast<t_object*>(x), "mrt2~: model requires a path to a .mlxfn file");
         return;
     }
-    const char* path = atom_getsym(argv)->s_name;
-    post("mrt2~: loading model %s", path);
+    const std::string path = magentart::paths::expand_user(atom_getsym(argv)->s_name);
+    post("mrt2~: loading model %s", path.c_str());
     @autoreleasepool {
         MaxPostStreamBuf cout_buf("mrt2~: ");
         MaxPostStreamBuf cerr_buf("mrt2~: ERROR: ");
         std::streambuf* old_cout = std::cout.rdbuf(&cout_buf);
         std::streambuf* old_cerr = std::cerr.rdbuf(&cerr_buf);
 
-        x->model_loaded = x->engine->load_model(path);
+        x->model_loaded = x->engine->load_model(path.c_str());
         if (!x->model_loaded) {
             object_error(reinterpret_cast<t_object*>(x), "mrt2~: failed to load model");
             for (const auto& log : x->engine->get_logs()) {
@@ -379,8 +379,8 @@ void mrt_pcafile(t_mrt* x, t_symbol*, long argc, t_atom* argv) {
         object_error(reinterpret_cast<t_object*>(x), "mrt2~: pcafile requires a path");
         return;
     }
-    const char* path = atom_getsym(argv)->s_name;
-    bool ok = x->engine->load_pca_file(path);
+    const std::string path = magentart::paths::expand_user(atom_getsym(argv)->s_name);
+    bool ok = x->engine->load_pca_file(path.c_str());
     if (!ok) object_error(reinterpret_cast<t_object*>(x), "mrt2~: pca file load failed");
     else post("mrt2~: pca file loaded (%d components, %d centroids)",
               x->engine->pca_component_count(), x->engine->pca_centroid_count());
