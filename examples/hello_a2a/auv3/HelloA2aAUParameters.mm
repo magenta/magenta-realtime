@@ -12,9 +12,10 @@ namespace {
 /// messages, as the UI's do. Role: the Active Roles buttons.
 enum class Kind { Knob, Mirror, Style, Play, Reset, Preset, Role };
 
-/// One AU parameter, for each MIDI target in ui/src/midi/midiTargets.ts, named
-/// and shown as the UI labels and shows it. Knobs are addressed by their
-/// A2aParamIndex and ranged by its spec (HelloA2aParams.h); Mirror and Style
+/// One AU parameter, for each MIDI target in ui/src/midi/midiTargets.ts. It
+/// takes its name, and how it shows its value, from the label the UI shows
+/// for its control (HelloA2aParams.h), so the two change together. Knobs are
+/// addressed by their A2aParamIndex and ranged by its spec; Mirror and Style
 /// over the scales their knobs show.
 struct Parameter {
     const char* identifier;  // The app's MIDI target ID, without its prefix.
@@ -30,31 +31,57 @@ struct Parameter {
     bool percent = false;        // Shown as its position in its range, 0–100%.
 };
 
-/// Over the param's range: a param without a spec doesn't compile.
-constexpr Parameter knob(const char* identifier, const char* name, A2aParamIndex index, const char* unit = "") {
+/// As the param's spec has it: a param without one doesn't compile.
+constexpr Parameter knob(const char* identifier, A2aParamIndex index) {
     const A2aParamSpec& spec = *A2aParamSpecFor(index);
-    return {identifier, name, static_cast<AUParameterAddress>(index), Kind::Knob, spec.min, spec.max, spec.step, unit};
-}
-
-/// A knob the UI shows as a percentage (ParamKnob's `percent`).
-constexpr Parameter percent(Parameter p) {
-    p.percent = true;
-    return p;
+    return {.identifier = identifier,
+            .name = spec.label,
+            .address = static_cast<AUParameterAddress>(index),
+            .kind = Kind::Knob,
+            .min = spec.min,
+            .max = spec.max,
+            .step = spec.step,
+            .unit = spec.unit,
+            .percent = spec.percent};
 }
 
 /// The 0–100 on Mirror's cap (MirrorSection.tsx), whichever params it sets.
 constexpr Parameter mirror() {
-    return {"mirror", "Mirror", A2aParamLiveInputStyle, Kind::Mirror, 0.0, 100.0, 1.0};
+    const A2aParamSpec& spec = *A2aParamSpecFor(A2aParamLiveInputStyle);
+    return {.identifier = "mirror",
+            .name = spec.label,
+            .address = A2aParamLiveInputStyle,
+            .kind = Kind::Mirror,
+            .min = 0.0,
+            .max = 100.0,
+            .step = 1.0};
 }
 
 /// A Style knob's 1 (the prompt) to 0 (the input) (GenerationSection.tsx).
-constexpr Parameter style(const char* identifier, const char* name, A2aParamIndex index) {
-    return percent({identifier, name, static_cast<AUParameterAddress>(index), Kind::Style, 0.0, 1.0, 0.01});
+constexpr Parameter style(const char* identifier, A2aParamIndex index) {
+    const A2aParamSpec& spec = *A2aParamSpecFor(index);
+    return {.identifier = identifier,
+            .name = spec.label,
+            .address = static_cast<AUParameterAddress>(index),
+            .kind = Kind::Style,
+            .min = 0.0,
+            .max = 1.0,
+            .step = 0.01,
+            .percent = spec.percent};
 }
 
-constexpr Parameter button(const char* identifier, const char* name, AUParameterAddress address, Kind kind,
-                           int preset = -1, const char* role = nullptr) {
-    return {identifier, name, address, kind, 0.0, 1.0, 0.0, "", preset, role};
+/// Named for the control with MIDI target ID `control`: one without a label
+/// doesn't compile.
+constexpr Parameter button(const char* identifier, const char* control, AUParameterAddress address, Kind kind,
+                           const char* role = nullptr) {
+    const char* label = A2aControlLabelFor(control);
+    (void)*label;
+    return {.identifier = identifier, .name = label, .address = address, .kind = kind, .role = role};
+}
+
+/// The app maps any preset by its title; the plugin the first five, by place.
+constexpr Parameter preset(const char* identifier, const char* name, AUParameterAddress address, int position) {
+    return {.identifier = identifier, .name = name, .address = address, .kind = Kind::Preset, .preset = position};
 }
 
 constexpr AUParameterAddress kPlayAddress = 1000;
@@ -63,29 +90,28 @@ constexpr AUParameterAddress kPresetAddress = 1002;
 constexpr AUParameterAddress kRoleAddress = 1007;
 
 constexpr Parameter kParameters[] = {
-    knob("temperature", "Temperature", A2aParamTemperature),
-    knob("topk", "Top-K", A2aParamTopK),
-    percent(knob("coherence", "Coherence", A2aParamDadAlpha)),
-    percent(knob("style", "Style strength", A2aParamCfgMusicCoCa)),
-    percent(knob("input", "Input strength", A2aParamCfgAudio)),
-    percent(knob("role", "Role strength", A2aParamCfgRole)),
+    knob("temperature", A2aParamTemperature),
+    knob("topk", A2aParamTopK),
+    knob("coherence", A2aParamDadAlpha),
+    knob("style", A2aParamCfgMusicCoCa),
+    knob("input", A2aParamCfgAudio),
+    knob("role", A2aParamCfgRole),
     mirror(),
-    style("coarseStyle", "Coarse Style", A2aParamCoarseStyle),
-    style("fineStyle", "Fine Style", A2aParamFineStyle),
-    knob("inputGain", "Input gain", A2aParamInputGainDb, " dB"),
-    knob("outputGain", "Output gain", A2aParamOutputGainDb, " dB"),
-    button("play", "Play", kPlayAddress, Kind::Play),
-    button("reset", "Reset", kResetAddress, Kind::Reset),
-    // The app can map any preset; the plugin, the first five.
-    button("preset1", "Preset 1", kPresetAddress + 0, Kind::Preset, 0),
-    button("preset2", "Preset 2", kPresetAddress + 1, Kind::Preset, 1),
-    button("preset3", "Preset 3", kPresetAddress + 2, Kind::Preset, 2),
-    button("preset4", "Preset 4", kPresetAddress + 3, Kind::Preset, 3),
-    button("preset5", "Preset 5", kPresetAddress + 4, Kind::Preset, 4),
-    button("roleAuto", "Auto role", kRoleAddress + 0, Kind::Role, -1, "auto"),
-    button("roleDrums", "Drums role", kRoleAddress + 1, Kind::Role, -1, "drums"),
-    button("roleBass", "Bass role", kRoleAddress + 2, Kind::Role, -1, "bass"),
-    button("roleOther", "Other role", kRoleAddress + 3, Kind::Role, -1, "other"),
+    style("coarseStyle", A2aParamCoarseStyle),
+    style("fineStyle", A2aParamFineStyle),
+    knob("inputGain", A2aParamInputGainDb),
+    knob("outputGain", A2aParamOutputGainDb),
+    button("play", "play", kPlayAddress, Kind::Play),
+    button("reset", "reset", kResetAddress, Kind::Reset),
+    preset("preset1", "Preset 1", kPresetAddress + 0, 0),
+    preset("preset2", "Preset 2", kPresetAddress + 1, 1),
+    preset("preset3", "Preset 3", kPresetAddress + 2, 2),
+    preset("preset4", "Preset 4", kPresetAddress + 3, 3),
+    preset("preset5", "Preset 5", kPresetAddress + 4, 4),
+    button("roleAuto", "role:auto", kRoleAddress + 0, Kind::Role, "auto"),
+    button("roleDrums", "role:drums", kRoleAddress + 1, Kind::Role, "drums"),
+    button("roleBass", "role:bass", kRoleAddress + 2, Kind::Role, "bass"),
+    button("roleOther", "role:other", kRoleAddress + 3, Kind::Role, "other"),
 };
 constexpr int kCount = sizeof(kParameters) / sizeof(kParameters[0]);
 static_assert(kCount <= HelloA2aAUParameterQueue::kMaxSlots, "One queue slot per parameter");
@@ -109,6 +135,11 @@ int slotForAddress(AUParameterAddress address) {
         if (kParameters[slot].address == address) return slot;
     }
     return -1;
+}
+
+/// Its control's label; for a role button, as the role it toggles.
+NSString* nameOf(const Parameter& p) {
+    return p.kind == Kind::Role ? [NSString stringWithFormat:@"%s role", p.name] : @(p.name);
 }
 
 /// Within the knob's range, snapped to its step, as the app's ccToKnob snaps.
@@ -138,7 +169,7 @@ NSString* stringForValue(const Parameter& p, AUValue value) {
     if (!isDial(p)) return value > 0.5f ? @"On" : @"Off";
     double knob = knobValue(value, p);
     if (p.percent) return [NSString stringWithFormat:@"%.0f%%", std::round((knob - p.min) / (p.max - p.min) * 100.0)];
-    return [NSString stringWithFormat:@"%.*f%s", decimalsOf(p.step), knob, p.unit];
+    return [NSString stringWithFormat:@"%.*f%s%s", decimalsOf(p.step), knob, p.unit[0] ? " " : "", p.unit];
 }
 
 /// Typed values: a number, with or without the unit, or a percentage.
@@ -249,7 +280,7 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
             AudioUnitParameterOptions flags = kAudioUnitParameterFlag_IsReadable | kAudioUnitParameterFlag_IsWritable;
             AUParameter* parameter =
                 [AUParameterTree createParameterWithIdentifier:@(p.identifier)
-                                                          name:@(p.name)
+                                                          name:nameOf(p)
                                                        address:p.address
                                                            min:static_cast<AUValue>(p.min)
                                                            max:static_cast<AUValue>(p.max)

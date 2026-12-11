@@ -241,6 +241,15 @@ export interface ParamSpec {
   max: number;
   step: number;
   default: number;
+  /**
+   * The control's label, for the MIDI-mappable controls. Native owns it, so
+   * the plugin names its AU parameter the same.
+   */
+  label?: string;
+  /** Shown after the value. */
+  unit?: string;
+  /** The control shows its position as 0–100% rather than its value. */
+  percent?: boolean;
 }
 
 /** A preset. Factory presets may have a `<id>.m4a` preview beside them. */
@@ -308,6 +317,11 @@ export interface A2aNativeState {
   params?: Partial<Record<A2aParamIndex, number>>;
   /** Ranges and defaults for the params shown as controls; native owns them. */
   paramSpecs?: Partial<Record<A2aParamIndex, ParamSpec>>;
+  /**
+   * Labels for the MIDI-mappable controls that aren't params, by MIDI target
+   * ID (midiTargets.ts). Native owns them, as the labels in `paramSpecs`.
+   */
+  controlLabels?: Record<string, string>;
   isPlaying?: boolean;
   isLoading?: boolean;
   /**

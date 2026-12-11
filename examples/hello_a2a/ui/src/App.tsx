@@ -112,7 +112,7 @@ export default function App() {
                       <PlayArrow />
                     )
                   }
-                  label={state.isPlaying ? 'Stop' : 'Play'}
+                  label={state.isPlaying ? 'Stop' : state.controlLabels?.play}
                   disabled={transportDisabled}
                   onClick={() =>
                     postA2aMessage({
@@ -136,7 +136,7 @@ export default function App() {
                 >
                   <A2aButton
                     icon={<Refresh />}
-                    aria-label="Reset"
+                    aria-label={state.controlLabels?.reset}
                     disabled={transportDisabled}
                     onClick={() => postA2aMessage({type: 'resetModel'})}
                   />

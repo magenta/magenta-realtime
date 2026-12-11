@@ -11,51 +11,43 @@ import {type A2aState, sendParam} from '../hooks/useA2aState';
 import {MidiLearnable} from '../midi/MidiLearnable';
 import styles from './GenerationSection.module.css';
 
-/** `id` is the MIDI learn target; see midiTargets.ts. */
+/**
+ * `id` is the MIDI learn target; see midiTargets.ts. Each knob's label, and
+ * whether it shows a percentage, come from its `paramSpecs`, so the plugin's
+ * AU parameters match.
+ */
 const KNOBS = [
   {
     id: 'temperature',
     index: A2aParamIndex.Temperature,
-    label: 'Temperature',
-    percent: false,
     tooltip:
       'Controls predictability. Lower values sound more focused and conservative; higher values sound more adventurous.',
   },
   {
     id: 'topk',
     index: A2aParamIndex.TopK,
-    label: 'Top-K',
-    percent: false,
     tooltip:
       'How many of the most likely tokens are eligible? Lower values sound safe and predictable; higher values sound more unexpected and diverse.',
   },
   {
     id: 'coherence',
     index: A2aParamIndex.DadAlpha,
-    label: 'Coherence',
-    percent: true,
     tooltip:
       'How closely the model sticks to its own past output. Lowering this can help the model to "lock in" with your audio input, but at the cost of less coherent output.',
   },
   {
     id: 'style',
     index: A2aParamIndex.CfgMusicCoCa,
-    label: 'Style strength',
-    percent: true,
     tooltip: 'Controls the influence of prompts.',
   },
   {
     id: 'input',
     index: A2aParamIndex.CfgAudio,
-    label: 'Input strength',
-    percent: true,
     tooltip: 'Controls the influence of your audio input.',
   },
   {
     id: 'role',
     index: A2aParamIndex.CfgRole,
-    label: 'Role strength',
-    percent: true,
     tooltip: 'Controls the influence of the current role selection.',
   },
 ];
@@ -65,7 +57,6 @@ const STYLE_KNOBS = [
     id: 'coarseStyle',
     index: A2aParamIndex.CoarseStyle,
     message: 'setCoarseStyle',
-    label: 'Coarse Style',
     tooltip:
       'Morphs structure, rhythm, and vibe between the live input and the active prompt.',
   },
@@ -73,7 +64,6 @@ const STYLE_KNOBS = [
     id: 'fineStyle',
     index: A2aParamIndex.FineStyle,
     message: 'setFineStyle',
-    label: 'Fine Style',
     tooltip:
       'Morphs timbre, tone, and texture between the live input and the active prompt.',
   },
@@ -85,30 +75,28 @@ function StyleKnobs({state}: {state: A2aState}) {
   const linkLabel = linked
     ? 'Unlink Coarse and Fine Style'
     : 'Link Coarse and Fine Style';
-  const [coarse, fine] = STYLE_KNOBS.map(
-    ({id, index, message, label, tooltip}) => {
-      const spec = state.paramSpecs?.[index];
-      const send = (value: number) => postA2aMessage({type: message, value});
-      return (
-        <MidiLearnable key={id} id={id} className={styles.knob}>
-          {spec && (
-            <ParamKnob
-              label={label}
-              tooltip={tooltip}
-              value={styleToKnob(state.params[index] ?? spec.default)}
-              min={0}
-              max={1}
-              step={0.01}
-              percent
-              toLiteral={knobToStyle}
-              onChange={v => send(knobToStyle(v))}
-              onReset={() => send(spec.default)}
-            />
-          )}
-        </MidiLearnable>
-      );
-    },
-  );
+  const [coarse, fine] = STYLE_KNOBS.map(({id, index, message, tooltip}) => {
+    const spec = state.paramSpecs?.[index];
+    const send = (value: number) => postA2aMessage({type: message, value});
+    return (
+      <MidiLearnable key={id} id={id} className={styles.knob}>
+        {spec && (
+          <ParamKnob
+            label={spec.label ?? ''}
+            tooltip={tooltip}
+            value={styleToKnob(state.params[index] ?? spec.default)}
+            min={0}
+            max={1}
+            step={0.01}
+            percent={spec.percent}
+            toLiteral={knobToStyle}
+            onChange={v => send(knobToStyle(v))}
+            onReset={() => send(spec.default)}
+          />
+        )}
+      </MidiLearnable>
+    );
+  });
   return (
     <div className={styles.styleRow}>
       {coarse}
@@ -143,19 +131,19 @@ export function GenerationSection({state}: {state: A2aState}) {
         <legend>Parameters</legend>
         <div className={styles.knobs}>
           {state.mirrorGuided && <StyleKnobs state={state} />}
-          {KNOBS.map(({id, index, label, percent, tooltip}) => {
+          {KNOBS.map(({id, index, tooltip}) => {
             const spec = state.paramSpecs?.[index];
             return (
               <MidiLearnable key={id} id={id} className={styles.knob}>
                 {spec && (
                   <ParamKnob
-                    label={label}
+                    label={spec.label ?? ''}
                     tooltip={tooltip}
                     value={state.params[index] ?? spec.default}
                     min={spec.min}
                     max={spec.max}
                     step={spec.step}
-                    percent={percent}
+                    percent={spec.percent}
                     onChange={v => sendParam(index, v)}
                     onReset={() => sendParam(index, spec.default)}
                   />

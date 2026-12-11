@@ -647,14 +647,25 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     NSMutableDictionary* specs = [NSMutableDictionary dictionary];
     for (const auto& spec : kA2aParamSpecs) {
         NSString* key = @(spec.index).stringValue;
-        specs[key] = @{
+        NSMutableDictionary* entry = [@{
             @"min": @(spec.min),
             @"max": @(spec.max),
             @"step": @(spec.step),
             @"default": _defaultParams[key] ?: @(spec.min),
-        };
+        } mutableCopy];
+        if (spec.label[0]) entry[@"label"] = @(spec.label);
+        if (spec.unit[0]) entry[@"unit"] = @(spec.unit);
+        if (spec.percent) entry[@"percent"] = @YES;
+        specs[key] = entry;
     }
     return specs;
+}
+
+/// `kA2aControlLabels`, keyed by MIDI target ID.
+- (NSDictionary*)controlLabelsState {
+    NSMutableDictionary* labels = [NSMutableDictionary dictionary];
+    for (const auto& control : kA2aControlLabels) labels[@(control.id)] = @(control.label);
+    return labels;
 }
 
 - (NSDictionary*)paramsState {
@@ -863,7 +874,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         if (update) [weakSelf sendStateUpdate:@{@"update": update}];
     }];
     [self sendStateUpdate:@{@"uiPrefs": [[NSUserDefaults standardUserDefaults] dictionaryForKey:kUiPrefsKey] ?: @{}}];
-    [self sendStateUpdate:@{@"paramSpecs": [self paramSpecsState]}];
+    [self sendStateUpdate:@{@"paramSpecs": [self paramSpecsState], @"controlLabels": [self controlLabelsState]}];
     [self sendStateUpdate:[_onboarding initialState]];
     [self sendModelList];
     [self sendDevices];

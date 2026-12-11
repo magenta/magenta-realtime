@@ -24,7 +24,7 @@ The plugin is the app, built for a DAW. It builds in the app's `HelloA2aControll
 
 | In the app | For the plugin |
 | --- | --- |
-| `HelloA2aParams.h` | The controls' ranges (`kA2aParamSpecs`), and how Mirror and the Style knobs show Coarse and Fine Style. The controller and the AU parameters share them |
+| `HelloA2aParams.h` | The controls' ranges, labels, units and percentage display (`kA2aParamSpecs`), the labels of the buttons (`kA2aControlLabels`), and how Mirror and the Style knobs show Coarse and Fine Style. The controller sends them to the UI (`paramSpecs`, `controlLabels`), and the AU parameters take theirs from the same tables |
 | `HelloA2aController.h`, *For hosts* | What the plugin follows (`paramsState`, `isPlaying`, `isLoading`, `isCalibrating`, `mirrorGuided`, `modelName`, `currentPrompt`, `promptPresets`, …), `applyParam:value:persist:` for restoring a project, `selectStartModel`, and `directMidiEnabled` |
 | `HelloA2aAudioIO.h` | `requiresMicPermission`, which calibration checks |
 | `MagentaWebHostController.h` | `tickWhileHidden`, so the controller keeps ticking with the plugin's window closed |
@@ -67,7 +67,7 @@ The UI otherwise stays as the app lays it out: the hidden dropdowns keep their s
 | Preset 1–5 | 1002–1006 | Loads that preset of the first preset group as the value turns on |
 | Auto, Drums, Bass and Other roles | 1007–1010 | Toggle that Active Roles button as the value turns on, as its MIDI mapping does in the app |
 
-The knobs' ranges are the app's own (`kA2aParamSpecs` in `HelloA2aParams.h`), so they can't drift apart. Mirror and the Style knobs use the scales their knobs show (`MirrorSection.tsx`, `GenerationSection.tsx`), and the percentages follow `ParamKnob`'s `percent`. The presets are the ones the UI lists (`promptPresets`).
+Each parameter is named, and shows its value, from the same tables the UI labels its controls from (`kA2aParamSpecs` and `kA2aControlLabels` in `HelloA2aParams.h`), so a control renamed, re-ranged or shown differently in the app changes in the DAW too, and one without a label doesn't compile. The plugin adds only " role" to the role buttons' names, and names Preset 1–5 by place (the app lists presets by title). Mirror and the Style knobs use the scales their knobs show (`MirrorSection.tsx`, `GenerationSection.tsx`). The presets are the ones the UI lists (`promptPresets`).
 
 Reset, the presets and the roles act as their value turns on (above half), never as it turns off: a momentary button acts on each press, and a mapping that toggles (Live's for MIDI notes) on every other one. Pressing them in the plugin's UI turns their parameter on, and back off 0.15 s later, so the DAW sees and can record the press, and Live's Configure mode finds them.
 

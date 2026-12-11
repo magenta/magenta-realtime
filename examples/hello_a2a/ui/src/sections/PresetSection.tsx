@@ -7,7 +7,7 @@ import {ROLES} from '../constants';
 import {postA2aMessage} from '../ipc';
 import type {A2aState} from '../hooks/useA2aState';
 import {MidiLearnable} from '../midi/MidiLearnable';
-import {presetTargetId} from '../midi/midiTargets';
+import {presetTargetId, roleTargetId} from '../midi/midiTargets';
 import {useMidiLearn} from '../midi/useMidiLearn';
 import {useRowDrag} from '../hooks/useRowDrag';
 import type {Presets} from '../hooks/usePresets';
@@ -146,11 +146,13 @@ export function PresetSection({
                     {number}
                     <span className={styles.title}>{pr.title}</span>
                     <span className={styles.roles}>
-                      {ROLES.map(({role, label}) => (
+                      {ROLES.map(role => (
                         <RoleIcon
                           key={role}
                           role={role}
-                          label={label}
+                          label={
+                            state.controlLabels?.[roleTargetId(role)] ?? ''
+                          }
                           className={`${styles.roleIcon} ${
                             pr.roles.includes(role) ? '' : styles.roleOff
                           }`}
