@@ -27,6 +27,10 @@ The table below shows which devices support **real-time streaming** (generating 
 | M3 Air | ✅ | ❌ | ❌ |
 | M1 Air | ✅ | ❌ | ❌ |
 
+On Windows and Linux, `mrt2_small` also streams in real time on NVIDIA and AMD
+GPUs through the [PyTorch backend](torch.md) (for example ~24 ms per 40 ms frame
+on an AMD Radeon RX 9060 XT).
+
 ## Download models
 
 Use the `mrt models` CLI to fetch models (automatically saved in `~/Documents/Magenta/magenta-rt-v3/`)

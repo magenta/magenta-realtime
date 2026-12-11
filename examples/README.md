@@ -12,4 +12,4 @@ This directory contains example applications and plug-ins that consume the `mage
 - [`max/`](max/) — `mrt~` MaxMSP signal external (`.mxo`).
 - [`pd/`](pd/) — `mrt~` Pure Data signal external (`.pd_darwin`).
 - [`sc/`](sc/) — `MagentaRT` SuperCollider UGen plugin (`.scx`).
-- [`python/`](python/) — Python API examples for the audio-to-audio model: file to file, and live accompaniment of an audio input.
+- [`python/`](python/) — Python API examples for the audio-to-audio model: file to file, and live accompaniment of an audio input; `torch_jam.py` plays MRT2 live from a computer or MIDI keyboard on Windows / Linux GPUs via the PyTorch backend.
