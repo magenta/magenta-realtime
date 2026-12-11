@@ -5,6 +5,20 @@ import type {
 } from '@magenta-rt/common';
 import {postToNative} from '@magenta-rt/common';
 
+declare global {
+  interface Window {
+    /** Set by the native host (MagentaWebHostController) before the UI loads. */
+    __HOST_MODE__?: 'standalone' | 'auv3';
+  }
+}
+
+/**
+ * Running as the Audio Unit in a DAW, which records, maps MIDI and routes the
+ * track's audio itself: the UI leaves out the controls for those.
+ */
+export const isAUv3 =
+  typeof window !== 'undefined' && window.__HOST_MODE__ === 'auv3';
+
 /** Mirrors `A2aParamIndex` in HelloA2aParams.h (see there for numbering). */
 export enum A2aParamIndex {
   Temperature = 0,
@@ -53,6 +67,20 @@ export enum A2aParamIndex {
   /** 0/1: Coarse and Fine Style move together. Set by `toggleStyleLink`. */
   StyleLinked = 80,
 }
+
+// Mirror and the Style knobs, as HelloA2aParams.h works them out. Coarse and
+// Fine Style run from -1 (the prompt) to 1 (the input).
+
+/**
+ * Mirror's position, 0 the prompt to 1 the input, while it sets Coarse and
+ * Fine Style: their average.
+ */
+export const mirrorPosition = (coarse: number, fine: number) =>
+  (coarse + fine + 2) / 4;
+
+/** A Style knob shows Coarse or Fine Style as 1 (the prompt) to 0 (the input). */
+export const styleToKnob = (style: number) => (1 - style) / 2;
+export const knobToStyle = (knob: number) => 1 - 2 * knob;
 
 // ─── JS → Native ─────────────────────────────────────────────────────────────
 

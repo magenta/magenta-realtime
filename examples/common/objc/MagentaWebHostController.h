@@ -21,6 +21,11 @@
 @property (nonatomic, assign) NSSize initialViewSize;
 @property (nonatomic, copy) NSString* hostMode;
 
+/// Keeps `tick` running while the view is hidden, and before it first shows:
+/// for hosts whose work goes on without a window, as a plugin's does while
+/// its UI is closed. NO by default.
+@property (nonatomic, assign) BOOL tickWhileHidden;
+
 /// Serializes `state` to JSON and passes it to `window.updateState` in the UI.
 - (void)sendStateUpdate:(NSDictionary*)state;
 
@@ -43,7 +48,7 @@
 /// Called on the main queue once the UI posts `uiReady`.
 - (void)uiDidBecomeReady;
 
-/// Called at 25 Hz while the view is visible.
+/// Called at 25 Hz while the view is visible (always, with `tickWhileHidden`).
 - (void)tick;
 
 @end

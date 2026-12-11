@@ -86,17 +86,12 @@
         }
     }
 
-    if (_tickTimer) [_tickTimer invalidate];
-    _tickTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/25.0
-                                                  target:self
-                                                selector:@selector(tick)
-                                                userInfo:nil
-                                                 repeats:YES];
+    [self startTicking];
 }
 
 - (void)viewDidDisappear {
     [super viewDidDisappear];
-    if (_tickTimer) { [_tickTimer invalidate]; _tickTimer = nil; }
+    if (!self.tickWhileHidden) [self stopTicking];
     if (_webView) {
         [_webView.configuration.userContentController removeScriptMessageHandlerForName:@"auHost"];
         [_webView removeFromSuperview];
@@ -106,6 +101,31 @@
 
 - (void)dealloc {
     [_tickTimer invalidate];
+}
+
+// ─── Tick ────────────────────────────────────────────────────────────────────
+
+- (void)setTickWhileHidden:(BOOL)tickWhileHidden {
+    _tickWhileHidden = tickWhileHidden;
+    if (tickWhileHidden) {
+        [self startTicking];
+    } else if (!_webView) {
+        [self stopTicking];
+    }
+}
+
+- (void)startTicking {
+    if (_tickTimer) return;
+    _tickTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/25.0
+                                                  target:self
+                                                selector:@selector(tick)
+                                                userInfo:nil
+                                                 repeats:YES];
+}
+
+- (void)stopTicking {
+    [_tickTimer invalidate];
+    _tickTimer = nil;
 }
 
 // ─── State Push to React ─────────────────────────────────────────────────────

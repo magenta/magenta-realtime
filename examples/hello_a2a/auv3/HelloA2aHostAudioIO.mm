@@ -366,6 +366,11 @@ static NSString* const kTrackName = @"Track";
     return YES;
 }
 
+/// The host hands over the track's audio; the DAW owns any permission.
+- (BOOL)requiresMicPermission {
+    return NO;
+}
+
 // ─── Devices ─────────────────────────────────────────────────────────────────
 
 - (NSArray<NSDictionary*>*)inputDevices {

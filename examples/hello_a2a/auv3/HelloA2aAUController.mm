@@ -8,15 +8,6 @@
 
 using hello_a2a::HelloA2aProcessor;
 
-/// The pushed state the plugin follows (`pushedState`).
-static NSArray<NSString*>* followedStateKeys() {
-    static NSArray* keys = @[
-        @"params", @"paramSpecs", @"promptPresets", @"currentPrompt", @"settings", @"isPlaying", @"isLoading",
-        @"isCalibrating", @"mirrorGuided",
-    ];
-    return keys;
-}
-
 /// Params that loading a prompt resets, so a restore sets them again after it.
 static NSArray<NSNumber*>* promptParams() {
     static NSArray* params = @[
@@ -51,9 +42,6 @@ static NSArray<NSNumber*>* unsavedParams() {
     return params;
 }
 
-/// Marks the style element that applies ui_changes.css, so it's added once.
-static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
-
 @interface HelloA2aAUController ()
 @property (atomic, copy, readwrite) NSDictionary* projectState;
 @property (atomic, readwrite) NSTimeInterval hostLatency;
@@ -62,24 +50,18 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
 @implementation HelloA2aAUController {
     std::shared_ptr<HelloA2aProcessor> _processorOwner;
     std::shared_ptr<HelloA2aHostAudio> _host;
-    NSMutableDictionary* _pushedState;
     // Runs with its window closed.
-    NSTimer* _closedTimer;
     BOOL _started;
     // Follows the host.
     BOOL _transportMoving;
     uint32_t _formatGeneration;
-    // Saves with the project: a restore in progress, the state being
-    // restored, then what's still to apply once the model allows.
-    NSDictionary* _restoring;
+    // Saves with the project: whether a restore is in progress, and what's
+    // still to apply once the model allows.
+    BOOL _restoring;
     NSString* _restoreModel;
     NSDictionary* _restorePrompt;
     NSDictionary* _restorePromptParams;
     NSDictionary* _restoreMirror;
-    // The UI, for a DAW.
-    NSString* _uiChangesScript;
-    BOOL _uiReady;
-    BOOL _offsetRecallShown;
 }
 
 - (instancetype)initWithProcessor:(std::shared_ptr<HelloA2aProcessor>)processor
@@ -89,59 +71,29 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
         _processorOwner = std::move(processor);
         _host = std::move(hostAudio);
         self.hostMode = @"auv3";
+        self.tickWhileHidden = YES;
         [self useTrackChannels];
-        [self startClosedWindowTick];
     }
     return self;
-}
-
-- (NSDictionary*)pushedState {
-    return _pushedState ?: @{};
 }
 
 // ─── The app's hooks ─────────────────────────────────────────────────────────
 // Each runs the app's own code, plus the changes below that need it.
 
 - (void)shutdown {
-    [self stopClosedWindowTick];
+    self.tickWhileHidden = NO;
     [super shutdown];
 }
 
 - (void)viewDidAppear {
     [super viewDidAppear];
-    _uiReady = NO;
     [self keepWebViewPainting];
-    [self addUIChangesScript];
-}
-
-- (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {
-    [super webView:webView didFinishNavigation:navigation];
-    [self applyUIChangesNow];
 }
 
 /// The page posted `uiReady`.
 - (void)uiDidBecomeReady {
-    _uiReady = YES;
     _started = YES;
     [super uiDidBecomeReady];
-}
-
-- (void)sendStateUpdate:(NSDictionary*)state {
-    if (!_pushedState) _pushedState = [NSMutableDictionary dictionary];
-    BOOL followed = NO;
-    for (NSString* key in followedStateKeys()) {
-        id value = state[key];
-        if (!value) continue;
-        _pushedState[key] = value;
-        followed = YES;
-    }
-    if (followed) [self updateProjectState];
-    [super sendStateUpdate:state];
-}
-
-- (void)sendEvent:(NSString*)name value:(id)value {
-    if ([self isRepeatOffsetRecall:name] || [self isDirectMidi:name]) return;
-    [super sendEvent:name value:value];
 }
 
 - (BOOL)handleScriptMessage:(NSString*)type body:(NSDictionary*)body {
@@ -159,35 +111,21 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
     [self followHostTransport];
     [self refreshDevicesIfFormatChanged];
     [self continueRestore];
-    [self updateHostLatency];
+    NSDictionary* params = [self paramsState];
+    [self updateHostLatencyWithParams:params];
+    [self updateProjectStateWithParams:params];
     if (self.tickHandler) self.tickHandler();
 }
 
 // ─── Change: runs with its window closed ─────────────────────────────────────
-// The app's tick and start model come with its UI; a plugin's UI may stay
-// closed, or never open.
-
-/// The view's tick stops while the window is closed; the silence countdown
-/// and auto-increment shouldn't.
-- (void)startClosedWindowTick {
-    __weak HelloA2aAUController* weakSelf = self;
-    _closedTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 25.0 repeats:YES block:^(NSTimer*) {
-        HelloA2aAUController* strongSelf = weakSelf;
-        if (strongSelf && !strongSelf.webView) [strongSelf tick];
-    }];
-}
-
-- (void)stopClosedWindowTick {
-    [_closedTimer invalidate];
-    _closedTimer = nil;
-}
+// The app ticks and loads its start model once its UI is up; a plugin's UI
+// may stay closed, or never open. `tickWhileHidden` keeps the tick going
+// (the silence countdown, auto-increment, the host's transport).
 
 - (void)startIfNeeded {
     if (_started) return;
     _started = YES;
-    // What the app does once its UI loads. Without a page, the state it
-    // pushes goes nowhere.
-    [super uiDidBecomeReady];
+    [self selectStartModel];
 }
 
 // ─── Change: follows the host ────────────────────────────────────────────────
@@ -202,7 +140,7 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
     if (moving == _transportMoving) return;
     _transportMoving = moving;
     // Calibration starts and stops playing itself.
-    if ([_pushedState[@"isCalibrating"] boolValue]) return;
+    if (self.isCalibrating) return;
     if (moving) [self startIfNeeded];
     [self handleScriptMessage:@"togglePlay" body:@{@"type": @"togglePlay", @"value": @(moving)}];
 }
@@ -215,11 +153,11 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
     [self handleScriptMessage:@"listDevices" body:@{@"type": @"listDevices"}];
 }
 
-/// With the Channel menu hidden (ui_changes.css), the track's channels come
-/// in as the DAW routes them, never a saved selection there's no menu to
-/// change. Stereo 1+2 takes a mono track's one channel for both sides.
+/// With the Channel menu hidden (`isAUv3` in the UI), the track's channels
+/// come in as the DAW routes them, never a saved selection there's no menu
+/// to change. Stereo 1+2 takes a mono track's one channel for both sides.
 - (void)useTrackChannels {
-    [self handleScriptMessage:@"param" body:@{@"type": @"param", @"index": @(A2aParamInputChannelMode), @"value": @0}];
+    [self applyParam:A2aParamInputChannelMode value:0 persist:NO];
 }
 
 /// The delay from the plugin's input to the output aligned with it, when
@@ -229,13 +167,11 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
 /// compensate. From 2.8 frames (112 ms) up, at the default cushion, the
 /// host's compensation keeps the output in time with pre-recorded tracks. An
 /// input file isn't the host's audio, so there's nothing to align with.
-- (void)updateHostLatency {
-    NSDictionary* settings = _pushedState[@"settings"];
+- (void)updateHostLatencyWithParams:(NSDictionary*)params {
     double samples = 0.0;
-    if ([settings[@"inputFile"] length] == 0) {
-        double capacity = [settings[@"virtualCapacity"] doubleValue];
-        double offset = [_pushedState[@"params"][@(A2aParamIoOffsetFrames).stringValue] doubleValue];
-        samples = capacity - (HelloA2aProcessor::kContentLeadFrames - offset) * HelloA2aProcessor::kFrameSamples;
+    if (![self isFileInput]) {
+        double offset = [params[@(A2aParamIoOffsetFrames).stringValue] doubleValue];
+        samples = self.virtualCapacity - (HelloA2aProcessor::kContentLeadFrames - offset) * HelloA2aProcessor::kFrameSamples;
     }
     NSTimeInterval latency = std::round(std::max(0.0, samples)) / 48000.0;
     if (latency == self.hostLatency) return;
@@ -246,33 +182,25 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
 // ─── Change: saves with the project ──────────────────────────────────────────
 // The app starts fresh each launch; a plugin comes back with its project.
 
-- (NSString*)loadedModelName {
-    NSString* name = _pushedState[@"settings"][@"modelName"];
-    return [name isKindOfClass:[NSString class]] ? name : @"";
-}
-
-/// The model, params and prompt, as last pushed. While a restore is in
-/// progress the restored state stands, so saving early doesn't lose it.
-- (void)updateProjectState {
+/// The model, params and prompt. While a restore is in progress the restored
+/// state stands, so saving early doesn't lose it.
+- (void)updateProjectStateWithParams:(NSDictionary*)params {
     if (_restoring) return;
     NSMutableDictionary* state = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"version"];
-    NSString* model = [self loadedModelName];
-    if (model.length > 0) state[@"model"] = model;
-    NSMutableDictionary* params = [_pushedState[@"params"] mutableCopy] ?: [NSMutableDictionary dictionary];
-    for (NSNumber* index in unsavedParams()) [params removeObjectForKey:index.stringValue];
-    state[@"params"] = params;
+    if (self.modelName.length > 0) state[@"model"] = self.modelName;
+    NSMutableDictionary* saved = [params mutableCopy];
+    for (NSNumber* index in unsavedParams()) [saved removeObjectForKey:index.stringValue];
+    state[@"params"] = saved;
     // Which of the params Mirror was setting.
-    NSNumber* guided = _pushedState[@"mirrorGuided"];
-    if ([guided isKindOfClass:[NSNumber class]]) state[@"mirrorGuided"] = guided;
-    NSDictionary* prompt = _pushedState[@"currentPrompt"];
-    if ([prompt isKindOfClass:[NSDictionary class]]) state[@"prompt"] = prompt;
-    self.projectState = state;
+    state[@"mirrorGuided"] = @(self.mirrorGuided);
+    if (self.currentPrompt) state[@"prompt"] = self.currentPrompt;
+    if (![state isEqualToDictionary:self.projectState]) self.projectState = state;
 }
 
 - (void)restoreProjectState:(NSDictionary*)state {
     if (![state isKindOfClass:[NSDictionary class]]) return;
-    _restoring = [state copy];
-    self.projectState = _restoring;
+    _restoring = YES;
+    self.projectState = [state copy];
 
     NSDictionary* params = [state[@"params"] isKindOfClass:[NSDictionary class]] ? state[@"params"] : @{};
     NSMutableDictionary* paramsNow = [params mutableCopy];
@@ -290,7 +218,7 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
     // UI opens or the host plays.
     NSString* model = [state[@"model"] isKindOfClass:[NSString class]] ? state[@"model"] : @"";
     if (model.length > 0) _started = YES;
-    _restoreModel = model.length > 0 && ![model isEqualToString:[self loadedModelName]] ? model : nil;
+    _restoreModel = model.length > 0 && ![model isEqualToString:self.modelName] ? model : nil;
 
     NSDictionary* prompt = [state[@"prompt"] isKindOfClass:[NSDictionary class]] ? state[@"prompt"] : nil;
     _restorePrompt = prompt && ![self isCurrentPrompt:prompt] ? prompt : nil;
@@ -302,21 +230,18 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
 /// and decides which params Mirror sets.
 - (void)continueRestore {
     if (!_restoring) return;
-    BOOL loading = [_pushedState[@"isLoading"] boolValue];
     if (_restoreModel) {
-        if (loading) return;
+        if (self.isLoading) return;
         NSString* model = _restoreModel;
         _restoreModel = nil;
         [super handleScriptMessage:@"selectModel" body:@{@"type": @"selectModel", @"name": model}];
-        // Pushes what the UI gets when it loads, as starting does: the param
-        // specs and presets the parameters need. With the model chosen, it
-        // loads nothing more; with the model no longer downloaded, it falls
-        // back on the app's start model.
-        [super uiDidBecomeReady];
+        // A model that's no longer downloaded doesn't load; the app's start
+        // model does instead.
+        [self selectStartModel];
         return;
     }
     if (_restorePrompt || _restoreMirror) {
-        if (loading || [self loadedModelName].length == 0) return;
+        if (self.isLoading || self.modelName.length == 0) return;
         NSDictionary* prompt = _restorePrompt;
         NSDictionary* mirror = _restoreMirror;
         _restorePrompt = nil;
@@ -327,8 +252,7 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
         }
         if (mirror) [self applyRestoredMirror:mirror];
     }
-    _restoring = nil;
-    [self updateProjectState];
+    _restoring = NO;
 }
 
 /// While a restore waits for the model, a prompt set from the UI or the
@@ -347,12 +271,14 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
     }
 }
 
+/// Applied, but not saved as the plugin's own settings: another project, or
+/// a new instance, starts from those.
 - (void)applyRestoredParams:(NSDictionary*)params {
     for (NSString* key in params) {
         NSNumber* value = params[key];
         if (![key isKindOfClass:[NSString class]] || ![value isKindOfClass:[NSNumber class]]) continue;
         if ([unsavedParams() containsObject:@(key.intValue)]) continue;
-        [super handleScriptMessage:@"param" body:@{@"type": @"param", @"index": @(key.intValue), @"value": value}];
+        [self applyParam:key.intValue value:value.floatValue persist:NO];
     }
 }
 
@@ -370,7 +296,7 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
 }
 
 - (BOOL)isCurrentPrompt:(NSDictionary*)prompt {
-    NSDictionary* current = _pushedState[@"currentPrompt"];
+    NSDictionary* current = self.currentPrompt;
     if (![current isKindOfClass:[NSDictionary class]] || ![current[@"kind"] isEqual:prompt[@"kind"]]) return NO;
     NSString* key = [prompt[@"kind"] isEqual:@"preset"] ? @"id" : @"name";
     return [current[key] isEqual:prompt[key]];
@@ -384,7 +310,7 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
     NSNumber* coarse = params[@(A2aParamCoarseStyle).stringValue];
     NSNumber* fine = params[@(A2aParamFineStyle).stringValue];
     if (guided && [coarse isKindOfClass:[NSNumber class]] && [fine isKindOfClass:[NSNumber class]]) {
-        double position = (coarse.doubleValue + fine.doubleValue + 2.0) / 4.0;
+        double position = A2aMirrorPosition(coarse.doubleValue, fine.doubleValue);
         return @{@"guided": @YES, @"coarse": coarse, @"fine": fine, @"position": @(position)};
     }
     return [live isKindOfClass:[NSNumber class]] ? @{@"guided": @NO, @"position": live} : nil;
@@ -393,7 +319,7 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
 /// Through native routing as it is now: Coarse and Fine Style each, if Mirror
 /// sets them both then and now, else the position.
 - (void)applyRestoredMirror:(NSDictionary*)mirror {
-    if ([mirror[@"guided"] boolValue] && [_pushedState[@"mirrorGuided"] boolValue]) {
+    if ([mirror[@"guided"] boolValue] && self.mirrorGuided) {
         [super handleScriptMessage:@"setCoarseStyle" body:@{@"type": @"setCoarseStyle", @"value": mirror[@"coarse"]}];
         [super handleScriptMessage:@"setFineStyle" body:@{@"type": @"setFineStyle", @"value": mirror[@"fine"]}];
     } else {
@@ -402,8 +328,8 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
 }
 
 // ─── Change: the UI, for a DAW ───────────────────────────────────────────────
-// What the DAW does instead (recording, MIDI mapping, audio routing) is
-// hidden by ui_changes.css, which every page the web view loads gets.
+// The UI hides what the DAW does instead (recording, MIDI mapping, audio
+// routing) when `window.__HOST_MODE__` is 'auv3' (`isAUv3` in ui/src/ipc.ts).
 
 /// The plugin's view sits in a window the host draws remotely, which WebKit
 /// takes for occluded and so never paints. The web view is torn down when
@@ -416,66 +342,12 @@ static NSString* const kUIChangesElementId = @"hello-a2a-au-ui-changes";
     }
 }
 
-/// Adds ui_changes.css as a style element, once, as soon as the page has a
-/// root to add it to.
-- (NSString*)uiChangesScript {
-    if (_uiChangesScript) return _uiChangesScript;
-    NSString* path = [[NSBundle mainBundle] pathForResource:@"ui_changes" ofType:@"css"];
-    NSString* css = path ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
-    if (!css) {
-        NSLog(@"[hello_a2a_au] ui_changes.css is missing from the bundle.");
-        return nil;
-    }
-    NSData* json = [NSJSONSerialization dataWithJSONObject:css options:NSJSONWritingFragmentsAllowed error:nil];
-    _uiChangesScript = [NSString stringWithFormat:
-        @"(function () {"
-         "  if (document.getElementById('%@')) return;"
-         "  var style = document.createElement('style');"
-         "  style.id = '%@';"
-         "  style.textContent = %@;"
-         "  var add = function () { (document.head || document.documentElement).appendChild(style); };"
-         "  if (document.documentElement) return add();"
-         "  new MutationObserver(function (records, observer) {"
-         "    if (!document.documentElement) return;"
-         "    observer.disconnect();"
-         "    add();"
-         "  }).observe(document, {childList: true});"
-         "})();",
-        kUIChangesElementId, kUIChangesElementId, [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
-    return _uiChangesScript;
-}
-
-/// For every page the web view loads, before it draws.
-- (void)addUIChangesScript {
-    NSString* script = [self uiChangesScript];
-    if (!script) return;
-    [self.webView.configuration.userContentController
-        addUserScript:[[WKUserScript alloc] initWithSource:script
-                                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                          forMainFrameOnly:YES]];
-}
-
-/// In case the page started loading before the script was added.
-- (void)applyUIChangesNow {
-    NSString* script = [self uiChangesScript];
-    if (script) [self.webView evaluateJavaScript:script completionHandler:nil];
-}
-
-/// The app announces a recalled I/O offset once a launch, when its UI loads.
-/// The plugin's UI loads each time its window opens, so once an instance.
-- (BOOL)isRepeatOffsetRecall:(NSString*)event {
-    if (![event isEqualToString:@"ioOffsetRecalled"] || !_uiReady) return NO;
-    if (_offsetRecallShown) return YES;
-    _offsetRecallShown = YES;
-    return NO;
-}
-
 // ─── Change: MIDI comes from the DAW ─────────────────────────────────────────
 // The DAW maps MIDI to the plugin's parameters (HelloA2aAUParameters), so
-// the app's own MIDI input, and the mappings learned with it, are ignored.
+// the app doesn't open MIDI sources of its own.
 
-- (BOOL)isDirectMidi:(NSString*)event {
-    return [event isEqualToString:@"midiEvent"];
+- (BOOL)directMidiEnabled {
+    return NO;
 }
 
 @end

@@ -6,7 +6,7 @@ import {
   ParamToggle,
 } from '../components/ParamControls';
 import {ParamKnob} from '../components/ParamKnob';
-import {A2aParamIndex, postA2aMessage} from '../ipc';
+import {A2aParamIndex, knobToStyle, postA2aMessage, styleToKnob} from '../ipc';
 import {type A2aState, sendParam} from '../hooks/useA2aState';
 import {MidiLearnable} from '../midi/MidiLearnable';
 import styles from './GenerationSection.module.css';
@@ -78,10 +78,6 @@ const STYLE_KNOBS = [
       'Morphs timbre, tone, and texture between the live input and the active prompt.',
   },
 ] as const;
-
-/** The knob shows -1 (prompt) to 1 (input) as 1 to 0. */
-const styleToKnob = (style: number) => (1 - style) / 2;
-const knobToStyle = (knob: number) => 1 - 2 * knob;
 
 /** Shown while Mirror drives Coarse and Fine Style; linking is native. */
 function StyleKnobs({state}: {state: A2aState}) {

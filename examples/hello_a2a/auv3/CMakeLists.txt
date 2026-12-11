@@ -2,9 +2,6 @@ set(A2A_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../common")
 set(APP_ICON "${COMMON_DIR}/assets/AppIcon.icns")
 set_source_files_properties(${APP_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-# The plugin's changes to the app's UI, applied to every page it loads.
-set(UI_CHANGES "${CMAKE_CURRENT_SOURCE_DIR}/ui_changes.css")
-set_source_files_properties(${UI_CHANGES} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 
 # The AudioComponent version, as hosts read it: 0xMMMMmmbb. Hosts rescan a
 # plugin whose version changed.
@@ -15,9 +12,9 @@ list(GET AU_VERSION_PARTS 2 AU_VERSION_PATCH)
 math(EXPR HELLO_A2A_AU_VERSION "(${AU_VERSION_MAJOR} << 16) | (${AU_VERSION_MINOR} << 8) | ${AU_VERSION_PATCH}")
 
 # ─── AUv3 extension (.appex) ─────────────────────────────────────────────────
-# Hello A2A as an audio effect. The app's controller, processor, calibration
-# and UI build in unchanged; HelloA2aHostAudioIO.mm stands in for
-# HelloA2aAudioIO.mm, with the host's track in place of audio devices.
+# Hello A2A as an audio effect. It builds in the app's controller, processor,
+# calibration and UI; HelloA2aHostAudioIO.mm stands in for HelloA2aAudioIO.mm,
+# with the host's track in place of audio devices.
 add_executable(hello_a2a_au MACOSX_BUNDLE
     HelloA2aAudioUnit.mm
     HelloA2aAUController.mm
@@ -42,7 +39,6 @@ add_executable(hello_a2a_au MACOSX_BUNDLE
     ${COMMON_DIR}/objc/MagentaOnboarding.mm
     ${COMMON_DIR}/objc/MagentaSettings.mm
     ${APP_ICON}
-    ${UI_CHANGES}
 )
 
 # Link NSExtensionMain as the entry point (no user-written main())

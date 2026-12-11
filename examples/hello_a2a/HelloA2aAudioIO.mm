@@ -885,6 +885,10 @@ AudioDeviceID deviceForUID(NSString* uid, bool input) {
     return YES;
 }
 
+- (BOOL)requiresMicPermission {
+    return YES;
+}
+
 - (BOOL)rebuildInputChain {
     if (!_inputChain) return NO;
 

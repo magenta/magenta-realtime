@@ -39,6 +39,10 @@
 /// Returns NO when no usable input is running.
 - (BOOL)takeInputPeakLeft:(float*)left right:(float*)right;
 
+/// Whether live input needs the user's microphone permission: a CoreAudio
+/// device does; a plugin's track doesn't. Calibration checks it first.
+@property (nonatomic, readonly) BOOL requiresMicPermission;
+
 // ─── Devices ─────────────────────────────────────────────────────────────────
 /// Called on the main queue whenever the device list, system default, or
 /// engine configuration changes so the UI can refresh its device state.

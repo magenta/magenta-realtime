@@ -5,19 +5,13 @@
 class HelloA2aHostAudio;
 
 /// HelloA2aController as the Audio Unit runs it. Each of the plugin's
-/// changes from the app is a section of its implementation, made as another
-/// client of the controller's API (`handleScriptMessage:` and the state it
-/// pushes), so the app's code stays as it is. The README lists them.
+/// changes from the app is a section of its implementation, built on the
+/// controller's host API and IPC messages. The README lists them.
 @interface HelloA2aAUController : HelloA2aController
 
 /// Both stay alive as long as the controller, which may outlive the audio unit.
 - (instancetype)initWithProcessor:(std::shared_ptr<hello_a2a::HelloA2aProcessor>)processor
                         hostAudio:(std::shared_ptr<HelloA2aHostAudio>)hostAudio;
-
-/// The last value the controller pushed for each state key the plugin
-/// follows: params, paramSpecs, promptPresets, currentPrompt, settings,
-/// isPlaying, isLoading, isCalibrating and mirrorGuided. Main thread.
-@property (nonatomic, readonly) NSDictionary* pushedState;
 
 /// Loads the last-used model (else the first downloaded), as the app does
 /// when its UI loads, unless the UI or a project restore already chose one.

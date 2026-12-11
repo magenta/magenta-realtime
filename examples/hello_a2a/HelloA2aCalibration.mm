@@ -60,7 +60,9 @@
     [self log:[NSString stringWithFormat:@"[1/5 Init] startCalibration received (mode=%@, warmstart=%dms, fullModel=%@, minSharpness=%.1f)",
                modeStr, warmstartMs, fullModelPipeline ? @"YES" : @"NO", minSharpness] level:@"info"];
 
-    AVAuthorizationStatus authStatus = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    AVAuthorizationStatus authStatus = _audioIO.requiresMicPermission
+        ? [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]
+        : AVAuthorizationStatusAuthorized;
     if (authStatus == AVAuthorizationStatusDenied || authStatus == AVAuthorizationStatusRestricted) {
         NSString* err = @"Microphone access is off. Allow Hello A2A in System Settings > Privacy & Security > Microphone.";
         [self log:[NSString stringWithFormat:@"[AudioEngine ERROR] %@", err] level:@"error"];

@@ -1,7 +1,12 @@
 import {MagentaDropdown, ModelSelector} from '@magenta-rt/common';
 import {MenuItem} from '@mui/material';
 import {ErrorAnchor} from '../components/ErrorAnchor';
-import {A2aParamIndex, type AudioDeviceInfo, postA2aMessage} from '../ipc';
+import {
+  A2aParamIndex,
+  type AudioDeviceInfo,
+  isAUv3,
+  postA2aMessage,
+} from '../ipc';
 import {type A2aState, sendParam} from '../hooks/useA2aState';
 import styles from './DeviceBar.module.css';
 
@@ -32,6 +37,7 @@ function Dropdown<T>({
   value,
   onSelect,
   disabled,
+  hidden,
 }: {
   id: string;
   label: string;
@@ -39,6 +45,8 @@ function Dropdown<T>({
   value: T | undefined;
   onSelect: (value: T) => void;
   disabled?: boolean;
+  /** Keeps its space, so the bar lays out the same either way. */
+  hidden?: boolean;
 }) {
   const current = options.find(o => o.value === value)?.label ?? '—';
   return (
@@ -48,6 +56,7 @@ function Dropdown<T>({
       label={current}
       width="100%"
       disabled={disabled}
+      buttonClassName={hidden ? styles.hidden : undefined}
       stacked
       openAbove
     >
@@ -105,12 +114,14 @@ export function DeviceBar({state}: {state: A2aState}) {
             />
           </div>
         </ErrorAnchor>
+        {/* In a DAW, the host routes the track's audio. */}
         <Dropdown
           id="input-device"
           label="Input"
           options={deviceOptions(state.inputDevices)}
           value={state.inputDevices?.find(d => d.selected)?.id}
           onSelect={id => postA2aMessage({type: 'setInputDevice', id})}
+          hidden={isAUv3}
         />
         <Dropdown
           id="input-channels"
@@ -118,6 +129,7 @@ export function DeviceBar({state}: {state: A2aState}) {
           options={channelModeOptions(inputChannels)}
           value={state.params[A2aParamIndex.InputChannelMode]}
           onSelect={mode => sendParam(A2aParamIndex.InputChannelMode, mode)}
+          hidden={isAUv3}
         />
         <ErrorAnchor kind="audioDevice">
           <div className={styles.cell}>
@@ -127,6 +139,7 @@ export function DeviceBar({state}: {state: A2aState}) {
               options={deviceOptions(state.outputDevices)}
               value={state.outputDevices?.find(d => d.selected)?.id}
               onSelect={id => postA2aMessage({type: 'setOutputDevice', id})}
+              hidden={isAUv3}
             />
           </div>
         </ErrorAnchor>

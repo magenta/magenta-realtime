@@ -111,6 +111,8 @@ static const NSSize kViewSize = {1200, 750};
     _controller.uiMessageHandler = ^(NSDictionary* message) {
         [weakSelf uiSentMessage:message];
     };
+    // The app's values, rather than each range's minimum, from the start.
+    [_parameters syncWithController:_controller];
     return _controller;
 }
 
