@@ -28,7 +28,7 @@ Download them [here](https://magenta.withgoogle.com/mrt2).
 
 ## Repo Highlights
 
-- `magenta_rt/` — Python inference library (JAX / MLX backends).
+- `magenta_rt/` — Python inference library (JAX / MLX / PyTorch backends).
 - `cpp/` — C++ inference library (`magentart::core`).
 - `examples/mrt2/auv3/` — macOS AUv3 plugin for DAW users.
 - `examples/mrt2/standalone/` — macOS standalone app.
@@ -50,6 +50,7 @@ models
 :caption: Inference
 inference
 audio_to_audio
+torch
 exporting
 benchmark
 testing

@@ -15,7 +15,8 @@
 """Magenta RealTime — real-time streaming audio generation."""
 
 __version__ = "3.0.0"
-__all__ = ["MagentaRTJax", "MagentaRTMlx", "MagentaRTStdMlxfn", "MagentaRTA2AMlxfn"]
+__all__ = ["MagentaRTJax", "MagentaRTMlx", "MagentaRTStdMlxfn", "MagentaRTA2AMlxfn",
+           "MagentaRTTorch"]
 
 
 def __getattr__(name):
@@ -55,4 +56,13 @@ def __getattr__(name):
           "Install them with: pip install magenta-rt[mlx]"
       ) from e
     return MagentaRTSystemA2AMlxfn
+  if name == "MagentaRTTorch":
+    try:
+      from magenta_rt.torch.system import MagentaRTTorch
+    except ImportError as e:
+      raise ImportError(
+          "MagentaRTTorch requires PyTorch. "
+          "Install it with: pip install magenta-rt[torch]"
+      ) from e
+    return MagentaRTTorch
   raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

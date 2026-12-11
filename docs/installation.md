@@ -6,6 +6,9 @@ backend you install depends on what you want to do:
 
 - **Real-time streaming** (DAW plugins, live performance) runs on **Apple
   Silicon** via the **MLX** backend. Install `magenta-rt[mlx]`.
+- **Real-time streaming on Windows / Linux GPUs** (NVIDIA CUDA or AMD ROCm)
+  runs `mrt2_small` via the **PyTorch** backend. Install `magenta-rt[torch]`
+  with the PyTorch build for your GPU. See [PyTorch backend](torch.md).
 - **Offline / batch generation and research** runs anywhere via the **JAX**
   backend, which is always included. The base install ships JAX on CPU; on Linux
   you add a hardware-accelerated JAX wheel (CUDA or TPU).
@@ -36,6 +39,15 @@ source .venv/bin/activate
 :::{tab-item} macOS (Apple Silicon)
 ```bash
 uv pip install "magenta-rt[mlx]"
+```
+:::
+
+:::{tab-item} Windows / Linux (PyTorch)
+Install the PyTorch build for your GPU first (see [PyTorch backend](torch.md)
+for AMD ROCm on Windows), then:
+
+```bash
+uv pip install "magenta-rt[torch]"
 ```
 :::
 
@@ -82,6 +94,13 @@ mrt mlx generate --prompt "disco funk" --duration 4.0 --model=mrt2_base
 :::{tab-item} Linux (JAX)
 ```bash
 mrt jax generate --prompt "disco funk" --duration 4.0 --model=mrt2_base
+```
+:::
+
+:::{tab-item} Windows / Linux (PyTorch)
+```bash
+mrt checkpoints download mrt2_small
+mrt torch generate --prompt "disco funk" --duration 4.0
 ```
 :::
 

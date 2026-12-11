@@ -2,7 +2,7 @@
 name = "magenta-rt"
 description = "Real-time music generation models."
 readme = "README.md"
-keywords = ["music", "generation", "real-time", "audio", "mlx", "jax", "depthformer"]
+keywords = ["music", "generation", "real-time", "audio", "mlx", "jax", "pytorch", "depthformer"]
 requires-python = ">=3.12"
 license = {text = "Apache-2.0"}
 authors = [{name = "Google LLC"}]
@@ -43,6 +43,7 @@ Issues = "https://github.com/magenta/magenta-realtime/issues"
 
 [project.optional-dependencies]
 jax = ["jax", "flax", "optax", "jaxtyping", "typing_extensions"]
+torch = ["torch>=2.4"]
 mlx = ["mlx==0.32.1", "sequence-layers[mlx]>=0.3", "flax", "typing_extensions"]
 dev = ["jupyter", "ipython", "pytest", "matplotlib", "pytest-cov"]
 

@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- PyTorch backend (`magenta_rt.torch`, `magenta-rt[torch]`) for MRT2 inference on
+  NVIDIA (CUDA), AMD (ROCm, including Windows) and CPU, with a real-time
+  `StreamingEngine` (one CUDA/HIP graph per 40 ms frame). Loads the raw JAX
+  checkpoints; verified against the JAX reference with
+  `tests/test_torch_parity.py`. Currently `mrt2_small`.
+- `mrt torch generate`, and `examples/python/torch_jam.py`, a live jam app played
+  from the computer or a MIDI keyboard.
+
 ## [3.0.0] - 2026-12-08
 
 ### Added
