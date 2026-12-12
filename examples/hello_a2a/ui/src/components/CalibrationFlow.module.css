@@ -200,6 +200,10 @@
   margin-bottom: -8px;
 }
 
+.hidden {
+  visibility: hidden;
+}
+
 .loopCard,
 .offsetCard {
   display: flex;

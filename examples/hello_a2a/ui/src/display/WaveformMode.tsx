@@ -28,7 +28,6 @@ function meterFraction(db: number): number {
 function Meter({
   left,
   right,
-  gainLabel,
   gainIndex,
   gainMidiId,
   gain,
@@ -37,7 +36,6 @@ function Meter({
 }: {
   left?: number;
   right?: number;
-  gainLabel: string;
   gainIndex: A2aParamIndex;
   /** The gain knob's MIDI learn target; see midiTargets.ts. */
   gainMidiId: string;
@@ -77,7 +75,7 @@ function Meter({
       <MidiLearnable id={gainMidiId} className={styles.knob}>
         {gainRange && (
           <GainKnob
-            label={gainLabel}
+            label={gainRange.label ?? ''}
             index={gainIndex}
             value={gain}
             range={gainRange}
@@ -125,7 +123,6 @@ export function WaveformMode({
         <Meter
           left={levels?.outPeakL}
           right={levels?.outPeakR}
-          gainLabel="Output gain"
           gainIndex={A2aParamIndex.OutputGainDb}
           gainMidiId="outputGain"
           gainRange={state.paramSpecs?.[A2aParamIndex.OutputGainDb]}
@@ -200,7 +197,6 @@ export function WaveformMode({
         <Meter
           left={state.inputLevels?.peakL}
           right={state.inputLevels?.peakR}
-          gainLabel="Input gain"
           gainIndex={A2aParamIndex.InputGainDb}
           gainMidiId="inputGain"
           gainRange={state.paramSpecs?.[A2aParamIndex.InputGainDb]}

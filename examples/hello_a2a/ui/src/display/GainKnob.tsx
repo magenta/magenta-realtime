@@ -35,7 +35,8 @@ export function GainKnob({
     onChange: v => sendParam(index, v),
   });
   const angle = (normalized - 0.5) * SWEEP;
-  const readout = `${db >= 0 ? '+' : ''}${db.toFixed(1)} dB`;
+  const unit = range.unit ? ` ${range.unit}` : '';
+  const readout = `${db >= 0 ? '+' : ''}${db.toFixed(1)}${unit}`;
   return (
     // While dragging, the readout stays up even if the pointer leaves the knob.
     <div className={`${styles.knob}${dragging ? ` ${styles.dragging}` : ''}`}>

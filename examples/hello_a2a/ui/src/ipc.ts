@@ -5,6 +5,20 @@ import type {
 } from '@magenta-rt/common';
 import {postToNative} from '@magenta-rt/common';
 
+declare global {
+  interface Window {
+    /** Set by the native host (MagentaWebHostController) before the UI loads. */
+    __HOST_MODE__?: 'standalone' | 'auv3';
+  }
+}
+
+/**
+ * Running as the Audio Unit in a DAW, which records, maps MIDI and routes the
+ * track's audio itself: the UI leaves out the controls for those.
+ */
+export const isAUv3 =
+  typeof window !== 'undefined' && window.__HOST_MODE__ === 'auv3';
+
 /** Mirrors `A2aParamIndex` in HelloA2aParams.h (see there for numbering). */
 export enum A2aParamIndex {
   Temperature = 0,
@@ -54,6 +68,20 @@ export enum A2aParamIndex {
   StyleLinked = 80,
 }
 
+// Mirror and the Style knobs, as HelloA2aParams.h works them out. Coarse and
+// Fine Style run from -1 (the prompt) to 1 (the input).
+
+/**
+ * Mirror's position, 0 the prompt to 1 the input, while it sets Coarse and
+ * Fine Style: their average.
+ */
+export const mirrorPosition = (coarse: number, fine: number) =>
+  (coarse + fine + 2) / 4;
+
+/** A Style knob shows Coarse or Fine Style as 1 (the prompt) to 0 (the input). */
+export const styleToKnob = (style: number) => (1 - style) / 2;
+export const knobToStyle = (knob: number) => 1 - 2 * knob;
+
 // ─── JS → Native ─────────────────────────────────────────────────────────────
 
 export interface A2aSettingsPayload {
@@ -87,11 +115,23 @@ export type A2aMessage =
   | {type: 'clearPrompt'}
   | {type: 'loadAudioPrompt'}
   | {type: 'selectPreset'; id: string}
+  /**
+   * Selects the preset `delta` places on in the shown group (`presetGroup`),
+   * round from either end. With none of its presets selected, 1 selects the
+   * first and -1 the last.
+   */
+  | {type: 'stepPreset'; delta: number}
+  /** Shows the group at `index` in `promptPresets`. */
+  | {type: 'selectPresetGroup'; index: number}
   /** Role names, e.g. 'bass'; native maps them to TargetRole. */
   | {type: 'setRoles'; roles: string[]}
-  | {type: 'toggleRole'; role: string}
-  /** Turns Auto (no roles) on, or off again restoring the last roles. */
-  | {type: 'toggleAutoRole'}
+  /** With `value`, turns the role on or off rather than toggling it. */
+  | {type: 'toggleRole'; role: string; value?: boolean}
+  /**
+   * Turns Auto (no roles) on, or off again restoring the last roles. With
+   * `value`, turns it on or off rather than toggling it.
+   */
+  | {type: 'toggleAutoRole'; value?: boolean}
   /**
    * 0 follows the prompt, 1 mirrors the input. Native routes it to Live Input
    * Style or to Coarse and Fine Style, depending on `mirrorGuided`.
@@ -213,6 +253,15 @@ export interface ParamSpec {
   max: number;
   step: number;
   default: number;
+  /**
+   * The control's label, for the MIDI-mappable controls. Native owns it, so
+   * the plugin names its AU parameter the same.
+   */
+  label?: string;
+  /** Shown after the value. */
+  unit?: string;
+  /** The control shows its position as 0–100% rather than its value. */
+  percent?: boolean;
 }
 
 /** A preset. Factory presets may have a `<id>.m4a` preview beside them. */
@@ -280,6 +329,11 @@ export interface A2aNativeState {
   params?: Partial<Record<A2aParamIndex, number>>;
   /** Ranges and defaults for the params shown as controls; native owns them. */
   paramSpecs?: Partial<Record<A2aParamIndex, ParamSpec>>;
+  /**
+   * Labels for the MIDI-mappable controls that aren't params, by MIDI target
+   * ID (midiTargets.ts). Native owns them, as the labels in `paramSpecs`.
+   */
+  controlLabels?: Record<string, string>;
   isPlaying?: boolean;
   isLoading?: boolean;
   /**
@@ -323,6 +377,11 @@ export interface A2aNativeState {
   inputDevices?: AudioDeviceInfo[];
   outputDevices?: AudioDeviceInfo[];
   promptPresets?: PresetGroup[];
+  /**
+   * The group shown, by its place in `promptPresets`: the one `stepPreset`
+   * steps through. Saving a preset shows the saved presets.
+   */
+  presetGroup?: number;
   /** Id of the preset whose preview is playing; `null` when none is. */
   previewingPreset?: string | null;
   /** The prompt conditioning the model; `null` when none has been set. */
@@ -353,7 +412,10 @@ export interface A2aNativeEvents {
   midiEvent: MidiEvent;
   /** The Processor restarted (reset, model or settings change); frame time starts over. */
   timelineReset: null;
-  /** Id of the user preset just saved; sent after `promptPresets` includes it. */
+  /**
+   * Id of the user preset just saved; sent after `promptPresets` includes it
+   * and `presetGroup` shows it.
+   */
   presetSaved: string;
   /** A device change restored a saved offset (the new value). */
   ioOffsetRecalled: number;

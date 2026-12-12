@@ -31,43 +31,6 @@ static NSString* const kUiPrefsKey = @"HelloA2a_UiPrefs";
 /// reported device latency properties.
 static const double kUnreportedIoLatencyMs = 25.0;
 
-/// Ceiling for the I/O offset everywhere it is set.
-static const float kMaxIoOffsetFrames = 6.0f;
-
-/// Ranges for the params the UI shows as controls. The UI reads them from
-/// `paramSpecs`, with each param's default; `applyParam` clamps to them.
-/// Defaults are the Processor's initial values (`_defaultParams`).
-/// Doubles, since a float step like 0.1 reaches the UI as 0.10000000149.
-static const struct ParamSpec {
-    A2aParamIndex index;
-    double min, max, step;
-} kParamSpecs[] = {
-    {A2aParamTemperature, 0.0, 3.0, 0.01},
-    {A2aParamTopK, 1.0, 1024.0, 1.0},
-    {A2aParamDadAlpha, 0.8, 1.0, 0.001},
-    {A2aParamCfgMusicCoCa, -1.0, 4.0, 0.1},
-    {A2aParamCfgAudio, 0.0, 2.0, 0.1},
-    {A2aParamCfgRole, -1.0, 4.0, 0.1},
-    {A2aParamLiveInputStyle, 0.0, 1.0, 0.01},
-    {A2aParamCoarseStyle, -1.0, 1.0, 0.01},
-    {A2aParamFineStyle, -1.0, 1.0, 0.01},
-    {A2aParamCoarseFineCutoff, 0.0, 12.0, 1.0},
-    {A2aParamInputGainDb, -24.0, 24.0, 0.5},
-    {A2aParamOutputGainDb, -24.0, 24.0, 0.5},
-    // Steps by 1 ms: a frame is 40 ms.
-    {A2aParamIoOffsetFrames, 0.0, kMaxIoOffsetFrames, 1.0 / 40.0},
-    {A2aParamStyleResolution, 0.0, 12.0, 1.0},
-    {A2aParamLoopbackModelGain, 0.0, 1.25, 0.01},
-    {A2aParamLoopbackInputGain, 0.0, 1.25, 0.01},
-};
-
-static const ParamSpec* specForParam(int index) {
-    for (const auto& spec : kParamSpecs) {
-        if (spec.index == index) return &spec;
-    }
-    return nullptr;
-}
-
 /// Each auto-increment toggle and the variant it steps.
 static const struct {
     A2aParamIndex toggle;
@@ -236,6 +199,8 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     // The I/O offset is the device-latency estimate, not one the user set or
     // calibrated for the current devices.
     BOOL _ioOffsetEstimated;
+    // A recalled offset is announced once, when the UI first loads.
+    BOOL _ioOffsetRecallAnnounced;
     NSString* _loadedIoOffsetKey;
     NSDictionary* _lastSlowState;
     NSDictionary* _defaultParams;
@@ -271,6 +236,8 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     AVAudioPlayer* _previewPlayer;
     NSString* _previewingPresetId;
     NSArray<NSDictionary*>* _factoryPresetGroups;
+    // The preset group the UI shows, by its place in `promptPresets`.
+    NSInteger _presetGroup;
     MagentaOnboarding* _onboarding;
     // Held while real-time audio inference is playing so macOS doesn't engage
     // App Nap or coalesce timers when the window is occluded or unfocused.
@@ -301,7 +268,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         _calibration = [[HelloA2aCalibration alloc] initWithProcessor:processor audioIO:_audioIO];
         [self setupCallbacks];
         [self setupOnboarding];
-        [self setupMidi];
+        if (self.directMidiEnabled) [self setupMidi];
         _mirrorMode = kMirrorModeImproved;
         _guidanceAvailable = YES;
         // Taken before saved values are applied, so the Processor's own
@@ -361,7 +328,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     double rtlMs = _audioIO.inLatencyMs + _audioIO.outLatencyMs + kUnreportedIoLatencyMs;
     double totalMs = pipelineMs + rtlMs;
     double offset = (double)HelloA2aProcessor::kLiveBudgetFrames - totalMs / 40.0;
-    return (float)std::clamp(std::round(offset * 100.0) / 100.0, 0.0, (double)kMaxIoOffsetFrames);
+    return (float)std::clamp(std::round(offset * 100.0) / 100.0, 0.0, (double)kA2aMaxIoOffsetFrames);
 }
 
 - (BOOL)isFileInput {
@@ -508,7 +475,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 - (void)setMirror:(float)position {
     position = std::clamp(position, 0.0f, 1.0f);
     if (_mirrorGuided) {
-        float style = 2.0f * position - 1.0f;
+        float style = (float)A2aMirrorToStyle(position);
         [self setCoarseStyle:style fineStyle:style];
     } else {
         [self applyParam:A2aParamLiveInputStyle value:position];
@@ -677,19 +644,30 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     }];
 }
 
-/// `kParamSpecs` with each param's default, keyed like `paramsState`.
+/// `kA2aParamSpecs` with each param's default, keyed like `paramsState`.
 - (NSDictionary*)paramSpecsState {
     NSMutableDictionary* specs = [NSMutableDictionary dictionary];
-    for (const auto& spec : kParamSpecs) {
+    for (const auto& spec : kA2aParamSpecs) {
         NSString* key = @(spec.index).stringValue;
-        specs[key] = @{
+        NSMutableDictionary* entry = [@{
             @"min": @(spec.min),
             @"max": @(spec.max),
             @"step": @(spec.step),
             @"default": _defaultParams[key] ?: @(spec.min),
-        };
+        } mutableCopy];
+        if (spec.label[0]) entry[@"label"] = @(spec.label);
+        if (spec.unit[0]) entry[@"unit"] = @(spec.unit);
+        if (spec.percent) entry[@"percent"] = @YES;
+        specs[key] = entry;
     }
     return specs;
+}
+
+/// `kA2aControlLabels`, keyed by MIDI target ID.
+- (NSDictionary*)controlLabelsState {
+    NSMutableDictionary* labels = [NSMutableDictionary dictionary];
+    for (const auto& control : kA2aControlLabels) labels[@(control.id)] = @(control.label);
+    return labels;
 }
 
 - (NSDictionary*)paramsState {
@@ -748,7 +726,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         @"isPlaying": @(_isPlaying),
         @"isLoading": @(_isLoading),
         @"mirrorGuided": @(_mirrorGuided),
-        @"isCalibrating": @(_calibrationPending || _calibration.isCalibrating),
+        @"isCalibrating": @(self.isCalibrating),
         @"ioOffsetEstimated": @(_ioOffsetEstimated),
         @"previewingPreset": _previewPlayer.isPlaying ? _previewingPresetId : [NSNull null],
         @"encoderStatus": @(loaded ? p->get_text_encoder_status() : 0),
@@ -898,15 +876,20 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         if (update) [weakSelf sendStateUpdate:@{@"update": update}];
     }];
     [self sendStateUpdate:@{@"uiPrefs": [[NSUserDefaults standardUserDefaults] dictionaryForKey:kUiPrefsKey] ?: @{}}];
-    [self sendStateUpdate:@{@"paramSpecs": [self paramSpecsState]}];
+    [self sendStateUpdate:@{@"paramSpecs": [self paramSpecsState], @"controlLabels": [self controlLabelsState]}];
     [self sendStateUpdate:[_onboarding initialState]];
     [self sendModelList];
     [self sendDevices];
     [self sendPromptPresets];
-    if (!_ioOffsetEstimated && ![self isFileInput]) {
+    // Once: the UI can load again (a plugin's, each time its window opens).
+    if (!_ioOffsetEstimated && ![self isFileInput] && !_ioOffsetRecallAnnounced) {
+        _ioOffsetRecallAnnounced = YES;
         [self sendEvent:@"ioOffsetRecalled" value:@(_processor->io_offset_frames().load())];
     }
+    [self selectStartModel];
+}
 
+- (void)selectStartModel {
     NSArray<NSString*>* local = [_onboarding localModels];
     NSString* savedModel = [[NSUserDefaults standardUserDefaults] stringForKey:kModelNameKey];
     NSString* startModel = _launchModelName
@@ -915,6 +898,48 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         ![[NSProcessInfo processInfo].arguments containsObject:@"--skip_model_load"]) {
         [self selectModel:startModel];
     }
+}
+
+// ─── For hosts ───────────────────────────────────────────────────────────────
+
+- (BOOL)directMidiEnabled {
+    return YES;
+}
+
+- (BOOL)isPlaying {
+    return _isPlaying;
+}
+
+- (BOOL)isLoading {
+    return _isLoading;
+}
+
+- (BOOL)isCalibrating {
+    return _calibrationPending || _calibration.isCalibrating;
+}
+
+- (BOOL)mirrorGuided {
+    return _mirrorGuided;
+}
+
+- (NSString*)modelName {
+    return _modelName;
+}
+
+- (NSDictionary*)currentPrompt {
+    return _currentPrompt;
+}
+
+- (NSArray<NSString*>*)roles {
+    return rolesForTargetRole(_processor->target_role().load());
+}
+
+- (NSInteger)presetGroup {
+    return _presetGroup;
+}
+
+- (int)virtualCapacity {
+    return _config.virtual_capacity;
 }
 
 // ─── Script messages ─────────────────────────────────────────────────────────
@@ -949,17 +974,18 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         NSString* role = body[@"role"];
         if ([role isKindOfClass:[NSString class]] && [roleNames() containsObject:role]) {
             NSMutableArray* roles = [rolesForTargetRole(p->target_role().load()) mutableCopy];
-            if ([roles containsObject:role]) {
-                [roles removeObject:role];
-            } else {
-                [roles addObject:role];
-            }
+            BOOL on = body[@"value"] ? [body[@"value"] boolValue] : ![roles containsObject:role];
+            [roles removeObject:role];
+            if (on) [roles addObject:role];
             [self applyParam:A2aParamTargetRole value:targetRoleForRoles(roles)];
         }
     } else if ([type isEqualToString:@"toggleAutoRole"]) {
         BOOL autoOn = rolesForTargetRole(p->target_role().load()).count == 0;
-        NSArray* roles = autoOn ? (_lastRoles ?: roleNames()) : @[];
-        [self applyParam:A2aParamTargetRole value:targetRoleForRoles(roles)];
+        BOOL on = body[@"value"] ? [body[@"value"] boolValue] : !autoOn;
+        if (on != autoOn) {
+            NSArray* roles = on ? @[] : (_lastRoles ?: roleNames());
+            [self applyParam:A2aParamTargetRole value:targetRoleForRoles(roles)];
+        }
     } else if ([type isEqualToString:@"setMirror"]) {
         NSNumber* value = body[@"value"];
         if ([value isKindOfClass:[NSNumber class]]) [self setMirror:value.floatValue];
@@ -973,6 +999,12 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         [self applyParam:A2aParamStyleLinked value:_styleLinked ? 0.0f : 1.0f];
     } else if ([type isEqualToString:@"selectPreset"]) {
         [self selectPresetWithId:body[@"id"]];
+    } else if ([type isEqualToString:@"stepPreset"]) {
+        NSNumber* delta = body[@"delta"];
+        if ([delta isKindOfClass:[NSNumber class]]) [self selectPresetWithId:[self presetIdSteppedBy:delta.integerValue]];
+    } else if ([type isEqualToString:@"selectPresetGroup"]) {
+        NSNumber* index = body[@"index"];
+        if ([index isKindOfClass:[NSNumber class]]) [self selectPresetGroup:index.integerValue];
     } else if ([type isEqualToString:@"savePreset"]) {
         NSString* title = body[@"title"];
         if ([title isKindOfClass:[NSString class]]) [self saveUserPresetWithTitle:title];
@@ -1093,8 +1125,12 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 }
 
 - (void)applyParam:(int)index value:(float)value {
+    [self applyParam:index value:value persist:YES];
+}
+
+- (void)applyParam:(int)index value:(float)value persist:(BOOL)persist {
     HelloA2aProcessor* p = _processor;
-    if (const ParamSpec* spec = specForParam(index)) {
+    if (const A2aParamSpec* spec = A2aParamSpecFor(index)) {
         value = std::clamp(value, (float)spec->min, (float)spec->max);
     }
     switch ((A2aParamIndex)index) {
@@ -1106,7 +1142,8 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         case A2aParamIoOffsetFrames:
             if ([self isFileInput]) return;
             p->io_offset_frames().store(value);
-            [self saveIoOffset:value];
+            _ioOffsetEstimated = NO;
+            if (persist) [self saveIoOffset:value];
             break;
         case A2aParamLoopback:           p->loopback().store(value != 0.0f); break;
         case A2aParamLoopbackModelGain:  p->loopback_model_gain().store(value); break;
@@ -1190,7 +1227,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     }
 
     NSString* key = persistedParamKeys()[@(index)];
-    if (key) [MagentaSettings saveParamValue:value forKey:key prefix:self.appKeyPrefix];
+    if (persist && key) [MagentaSettings saveParamValue:value forKey:key prefix:self.appKeyPrefix];
 }
 
 // ─── Transport & processor lifecycle ─────────────────────────────────────────
@@ -1536,7 +1573,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 /// The factory groups, then the saved presets as a last group with `user` set
 /// and no name (the UI labels it), sent even when empty. Each saved preset is
 /// a `<id>.json` ({title, tokens, roles, created}).
-- (void)sendPromptPresets {
+- (NSArray<NSDictionary*>*)promptPresets {
     NSMutableArray* groups = [NSMutableArray array];
     for (NSDictionary* group in [self factoryPresetGroups]) {
         [groups addObject:@{
@@ -1549,7 +1586,43 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         @"user": @YES,
         @"presets": [self presetSummariesForIds:[self orderedUserPresetIds]],
     }];
-    [self sendStateUpdate:@{@"promptPresets": groups}];
+    return groups;
+}
+
+- (void)sendPromptPresets {
+    [self sendStateUpdate:@{@"promptPresets": [self promptPresets], @"presetGroup": @(_presetGroup)}];
+}
+
+/// The tab the UI shows: a factory group, or the saved presets after them.
+- (void)selectPresetGroup:(NSInteger)index {
+    if (index < 0 || index > (NSInteger)[self factoryPresetGroups].count) return;
+    _presetGroup = index;
+    [self sendStateUpdate:@{@"presetGroup": @(_presetGroup)}];
+}
+
+/// The presets the UI lists in the group it shows, as `promptPresets` lists
+/// them.
+- (NSArray<NSString*>*)shownPresetIds {
+    NSArray<NSDictionary*>* factory = [self factoryPresetGroups];
+    NSArray* ids = _presetGroup < (NSInteger)factory.count ? [factory[_presetGroup][@"presets"] valueForKey:@"id"]
+                                                           : [self orderedUserPresetIds];
+    NSMutableArray<NSString*>* listed = [NSMutableArray array];
+    for (id presetId in ids) {
+        if ([self presetWithId:presetId]) [listed addObject:presetId];
+    }
+    return listed;
+}
+
+/// Round from either end. With none of the group's presets selected, it
+/// steps from just before the first, or after the last.
+- (NSString*)presetIdSteppedBy:(NSInteger)delta {
+    NSArray<NSString*>* ids = [self shownPresetIds];
+    NSInteger count = (NSInteger)ids.count;
+    if (count == 0) return nil;
+    NSString* currentId = _currentPrompt[@"id"];
+    NSUInteger current = currentId ? [ids indexOfObject:currentId] : NSNotFound;
+    NSInteger from = current != NSNotFound ? (NSInteger)current : (delta > 0 ? -1 : count);
+    return ids[((from + delta) % count + count) % count];
 }
 
 /// What the UI lists for each preset; IDs without a readable preset are skipped.
@@ -1626,6 +1699,8 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         return;
     }
     [self writeUserPresetOrder];
+    // The saved presets show, the new one ready to rename.
+    _presetGroup = (NSInteger)[self factoryPresetGroups].count;
     [self sendPromptPresets];
     [self selectPresetWithId:presetId];
     [self sendEvent:@"presetSaved" value:presetId];

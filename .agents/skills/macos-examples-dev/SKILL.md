@@ -1,15 +1,16 @@
 ---
 name: macos-examples-dev
-description: Working on the macOS apps in `examples/` — MRT2 (Standalone & AU), Jam, Collider, Hello A2A. Not for the Max/Pd/SuperCollider externals or CLI examples.
+description: Working on the macOS apps in `examples/` — MRT2 (Standalone & AU), Jam, Collider, Hello A2A (app & AU). Not for the Max/Pd/SuperCollider externals or CLI examples.
 ---
 
 ### Native App Targets
-The macOS examples are composed of 5 native app targets:
+The macOS examples are composed of 6 native app targets:
 - **MRT2 Standalone**: `examples/mrt2/standalone` (target: `deploy_mrt2_standalone`)
 - **MRT2 AUv3 Plugin**: `examples/mrt2/auv3` (target: `deploy_mrt2_au` — `.appex` extension + wrapper host)
 - **Jam**: `examples/jam` (target: `deploy_mrt2_jam`)
 - **Collider**: `examples/collider` (target: `deploy_mrt2_collider`)
 - **Hello A2A**: `examples/hello_a2a` (target: `deploy_mrt3_hello_a2a`; build mode `a2a`)
+- **Hello A2A AUv3 Plugin**: `examples/hello_a2a/auv3` (target: `deploy_mrt3_hello_a2a_au` — `.appex` extension + wrapper host; build mode `a2a`). Builds in the app's native code and UI, with `HelloA2aHostAudioIO.mm` in place of `HelloA2aAudioIO.mm`: keep the two in step when `HelloA2aAudioIO.h` changes. The app's hooks for it are the *For hosts* section of `HelloA2aController.h`, the control specs and labels in `HelloA2aParams.h` (the UI reads its MIDI-mappable controls' labels from there too, so the plugin's parameters keep their names), and `isAUv3` in the UI.
 
 `HelloA2aProcessor` is temporary code pending consolidation into `RealtimeRunner`. Do not treat it as precedent for app-local engines; new apps build on `RealtimeRunner` and the shared controllers.
 
