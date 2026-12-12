@@ -35,18 +35,19 @@ private:
 
 /// A change from the app for DAWs: every control the app lets you MIDI-learn
 /// (ui/src/midi/midiTargets.ts) is an AU parameter, so the DAW maps MIDI and
-/// automation to it instead.
+/// automation to it instead. The presets are the exception: Next preset and
+/// Previous preset step through the group the UI shows (Custom included).
 ///
 /// Knobs take the app's values, over the ranges the app's controls share
 /// (HelloA2aParams.h); Mirror, Coarse Style and Fine Style the values their
 /// knobs show, set through the same native messages. Each shows its value as
-/// the UI does, some as percentages. Reset, the presets and the role buttons
-/// press as their value turns on (above half), not as it turns off. Play is
-/// the playing state: on plays, off stops, and it shows whether the plugin is
-/// playing, however it started or stopped. Pressing Reset, a preset or a role
-/// in the plugin's UI turns its parameter on and back off, so the DAW sees the
-/// press. Preset selection covers the first five presets rather than every
-/// one.
+/// the UI does, some as percentages. Play and the roles are on or off as the
+/// app is: on plays, or turns the role on, off stops, or turns it off, and
+/// each shows the app's state however it changed. Reset and Next and Previous
+/// preset press as their value turns on (above half), not as it turns off.
+/// Pressing Reset in the plugin's UI turns its parameter on and back off, so
+/// the DAW sees the press, and so does selecting the preset that Next or
+/// Previous preset would.
 @interface HelloA2aAUParameters : NSObject
 
 /// The audio unit's parameter tree.
@@ -60,8 +61,9 @@ private:
 /// the DAW sees changes made in the plugin's UI.
 - (void)syncWithController:(HelloA2aController*)controller;
 
-/// Main thread, for each message the plugin's UI sends: shows a press of
-/// Reset, a preset or a role on its parameter.
+/// Main thread, for each message the plugin's UI sends, before the app
+/// handles it: shows a press of Reset, or of Next or Previous preset, on its
+/// parameter.
 - (void)showUIMessage:(NSDictionary*)message ofController:(HelloA2aController*)controller;
 
 @end

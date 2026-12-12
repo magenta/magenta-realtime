@@ -26,7 +26,7 @@ static NSArray<NSNumber*>* mirrorParams() {
 /// Messages that set the prompt, or set Mirror's params other than through
 /// Mirror, from the UI or the parameters.
 static NSArray<NSString*>* promptMessages() {
-    static NSArray* types = @[@"selectPreset", @"textPrompt", @"loadAudioPrompt", @"clearPrompt"];
+    static NSArray* types = @[@"selectPreset", @"stepPreset", @"textPrompt", @"loadAudioPrompt", @"clearPrompt"];
     return types;
 }
 
@@ -102,8 +102,8 @@ static NSArray<NSNumber*>* unsavedParams() {
 }
 
 - (void)userContentController:(WKUserContentController*)controller didReceiveScriptMessage:(WKScriptMessage*)message {
-    [super userContentController:controller didReceiveScriptMessage:message];
     if (self.uiMessageHandler && [message.body isKindOfClass:[NSDictionary class]]) self.uiMessageHandler(message.body);
+    [super userContentController:controller didReceiveScriptMessage:message];
 }
 
 - (void)tick {
@@ -182,8 +182,8 @@ static NSArray<NSNumber*>* unsavedParams() {
 // ─── Change: saves with the project ──────────────────────────────────────────
 // The app starts fresh each launch; a plugin comes back with its project.
 
-/// The model, params and prompt. While a restore is in progress the restored
-/// state stands, so saving early doesn't lose it.
+/// The model, params, prompt and preset group. While a restore is in progress
+/// the restored state stands, so saving early doesn't lose it.
 - (void)updateProjectStateWithParams:(NSDictionary*)params {
     if (_restoring) return;
     NSMutableDictionary* state = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"version"];
@@ -194,6 +194,8 @@ static NSArray<NSNumber*>* unsavedParams() {
     // Which of the params Mirror was setting.
     state[@"mirrorGuided"] = @(self.mirrorGuided);
     if (self.currentPrompt) state[@"prompt"] = self.currentPrompt;
+    // What Next and Previous preset step through.
+    state[@"presetGroup"] = @(self.presetGroup);
     if (![state isEqualToDictionary:self.projectState]) self.projectState = state;
 }
 
@@ -213,6 +215,9 @@ static NSArray<NSNumber*>* unsavedParams() {
     }
     _restorePromptParams = promptParamValues;
     _restoreMirror = [self mirrorInParams:params guided:[state[@"mirrorGuided"] boolValue]];
+    if ([state[@"presetGroup"] isKindOfClass:[NSNumber class]]) {
+        [super handleScriptMessage:@"selectPresetGroup" body:@{@"type": @"selectPresetGroup", @"index": state[@"presetGroup"]}];
+    }
 
     // Without a model, one loads as it would for a new instance: when the
     // UI opens or the host plays.

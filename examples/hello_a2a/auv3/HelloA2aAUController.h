@@ -36,8 +36,8 @@ class HelloA2aHostAudio;
 /// Called on the main queue on every tick, plugin window open or closed.
 @property (nonatomic, copy) void (^tickHandler)(void);
 
-/// Called on the main queue with each message the plugin's UI sends, once
-/// the app has handled it.
+/// Called on the main queue with each message the plugin's UI sends, before
+/// the app handles it.
 @property (nonatomic, copy) void (^uiMessageHandler)(NSDictionary* message);
 
 @end

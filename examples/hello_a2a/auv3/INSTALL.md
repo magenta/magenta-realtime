@@ -44,12 +44,14 @@ If the plugin doesn't appear in your DAW, the macOS registration database may be
   * *Ableton Live:* to add a control to the plugin's parameters, click **Configure** in the plugin's title bar, then move or click that control in the plugin's window.
   * **Knobs:** Temperature, Top-K, Coherence, Style strength, Input strength, Role strength, Input gain and Output gain, with the same values and ranges as in the app. **Mirror** goes from 0 to 100, as on its knob. **Coarse Style** and **Fine Style** go from 1 (the prompt) to 0 (the input), as on their knobs, and take effect while Mirror steers them (Improved Mirror, with a model that supports it).
   * **Play:** on plays and off stops, so a momentary button plays while held, and a Live note mapping plays and stops on alternate presses. It also shows whether the plugin is playing.
-  * **Reset, Preset 1–5** (the first five presets in the list) **and the Auto, Drums, Bass and Other roles** act each time they turn on. A momentary MIDI button acts on every press; a Live note mapping turns them on and off on alternate presses, so it acts on every other one.
+  * **Auto, Drums, Bass and Other roles** are on while their Active Roles button is lit: turning one on or off sets that role, and they follow the buttons however the roles change. As in the app, Auto is on when no other role is.
+  * **Reset, Next preset and Previous preset** act each time they turn on. A momentary MIDI button acts on every press; a Live note mapping turns them on and off on alternate presses, so it acts on every other one. Next and Previous preset step through the presets in the tab the plugin shows (the built-in presets or **Custom**), round from either end.
+  * *Ableton Live:* to add Next preset or Previous preset in Configure mode, select the preset just below or above the selected one.
 * **Timing:**
   * **Live playing through the DAW:** calibrate as in the app, or tune **Offset** by ear. A calibration needs the plugin's output to reach its input, e.g. speakers and a mic on a monitored track.
   * **Pre-recorded tracks:** set **Offset** to 112 ms or more (up to 240 ms). The plugin then reports its latency, and your DAW's delay compensation keeps the output in time with the other tracks.
 * **Sample rate and buffer size:** any sample rate works; the plugin converts to and from the model's 48 kHz. Use a buffer size of 1024 samples or less. Larger buffers need a larger virtual capacity (Developer Drawer, ⌘⇧D).
-* **Saving with your project:** the model, prompt (presets and text prompts), Mirror and settings are saved with your DAW project. Audio-file prompts are not; load them again after reopening a project.
+* **Saving with your project:** the model, prompt (presets and text prompts), preset tab, Mirror and settings are saved with your DAW project. Audio-file prompts are not; load them again after reopening a project.
 * **Recording and bouncing:** record or bounce the output with your DAW, in real time; the app's Save Audio button is hidden. Offline (faster than real time) bounces aren't supported.
 
 ---

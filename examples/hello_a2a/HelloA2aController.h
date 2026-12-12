@@ -66,14 +66,20 @@ struct HelloA2aLaunchOptions {
 /// The prompt conditioning the model (`currentPrompt` state), or nil.
 @property (nonatomic, readonly, copy) NSDictionary* currentPrompt;
 
+/// The roles the model plays (`roles` state); none is Auto.
+@property (nonatomic, readonly, copy) NSArray<NSString*>* roles;
+
 /// The playout cushion, in 48 kHz samples.
 @property (nonatomic, readonly) int virtualCapacity;
 
 /// Whether the input is a file or demo loop, not live audio.
 - (BOOL)isFileInput;
 
-/// The preset groups as the UI lists them (`promptPresets` state).
-- (NSArray<NSDictionary*>*)promptPresets;
+/// The preset group the UI shows (`presetGroup` state).
+@property (nonatomic, readonly) NSInteger presetGroup;
+
+/// The preset `stepPreset` with `delta` would select, or nil.
+- (NSString*)presetIdSteppedBy:(NSInteger)delta;
 
 /// Loads the command-line model, else the last used (else the first
 /// downloaded), as the app does once its UI loads, unless one is loaded or

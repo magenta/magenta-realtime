@@ -9,24 +9,26 @@
 namespace {
 
 /// Knob: an A2aParamIndex param. Mirror, Style: knobs that go through native
-/// messages, as the UI's do. Role: the Active Roles buttons.
-enum class Kind { Knob, Mirror, Style, Play, Reset, Preset, Role };
+/// messages, as the UI's do. Role: an Active Roles button. PresetStep: Next
+/// or Previous preset.
+enum class Kind { Knob, Mirror, Style, Play, Reset, PresetStep, Role };
 
-/// One AU parameter, for each MIDI target in ui/src/midi/midiTargets.ts. It
+/// One AU parameter, for each MIDI target in ui/src/midi/midiTargets.ts but
+/// the presets, which Next and Previous preset step through instead. It
 /// takes its name, and how it shows its value, from the label the UI shows
 /// for its control (HelloA2aParams.h), so the two change together. Knobs are
 /// addressed by their A2aParamIndex and ranged by its spec; Mirror and Style
 /// over the scales their knobs show.
 struct Parameter {
-    const char* identifier;  // The app's MIDI target ID, without its prefix.
+    const char* identifier;  // The app's MIDI target ID, without its prefix, if it has one.
     const char* name;
     AUParameterAddress address;
     Kind kind;
     double min = 0.0;
     double max = 1.0;
     double step = 0.0;
-    const char* unit = "";      // Shown after a knob's value.
-    int preset = -1;            // Position in the first preset group.
+    const char* unit = "";       // Shown after a knob's value.
+    int delta = 0;               // Presets a PresetStep moves by.
     const char* role = nullptr;  // As native names it; "auto" for none.
     bool percent = false;        // Shown as its position in its range, 0–100%.
 };
@@ -79,15 +81,18 @@ constexpr Parameter button(const char* identifier, const char* control, AUParame
     return {.identifier = identifier, .name = label, .address = address, .kind = kind, .role = role};
 }
 
-/// The app maps any preset by its title; the plugin the first five, by place.
-constexpr Parameter preset(const char* identifier, const char* name, AUParameterAddress address, int position) {
-    return {.identifier = identifier, .name = name, .address = address, .kind = Kind::Preset, .preset = position};
+/// Steps through the presets the UI shows. The app has no control to label
+/// it after: it selects presets by title.
+constexpr Parameter presetStep(const char* identifier, const char* name, AUParameterAddress address, int delta) {
+    return {.identifier = identifier, .name = name, .address = address, .kind = Kind::PresetStep, .delta = delta};
 }
 
 constexpr AUParameterAddress kPlayAddress = 1000;
 constexpr AUParameterAddress kResetAddress = 1001;
-constexpr AUParameterAddress kPresetAddress = 1002;
+// 1002–1006 were Preset 1–5, kept free so projects mapped to them don't step.
 constexpr AUParameterAddress kRoleAddress = 1007;
+constexpr AUParameterAddress kNextPresetAddress = 1011;
+constexpr AUParameterAddress kPreviousPresetAddress = 1012;
 
 constexpr Parameter kParameters[] = {
     knob("temperature", A2aParamTemperature),
@@ -103,11 +108,8 @@ constexpr Parameter kParameters[] = {
     knob("outputGain", A2aParamOutputGainDb),
     button("play", "play", kPlayAddress, Kind::Play),
     button("reset", "reset", kResetAddress, Kind::Reset),
-    preset("preset1", "Preset 1", kPresetAddress + 0, 0),
-    preset("preset2", "Preset 2", kPresetAddress + 1, 1),
-    preset("preset3", "Preset 3", kPresetAddress + 2, 2),
-    preset("preset4", "Preset 4", kPresetAddress + 3, 3),
-    preset("preset5", "Preset 5", kPresetAddress + 4, 4),
+    presetStep("nextPreset", "Next preset", kNextPresetAddress, 1),
+    presetStep("previousPreset", "Previous preset", kPreviousPresetAddress, -1),
     button("roleAuto", "role:auto", kRoleAddress + 0, Kind::Role, "auto"),
     button("roleDrums", "role:drums", kRoleAddress + 1, Kind::Role, "drums"),
     button("roleBass", "role:bass", kRoleAddress + 2, Kind::Role, "bass"),
@@ -125,9 +127,10 @@ bool isDial(const Parameter& p) {
     return p.kind == Kind::Knob || p.kind == Kind::Mirror || p.kind == Kind::Style;
 }
 
-/// Buttons that press as their value turns on.
+/// Buttons that press as their value turns on. Play and the roles are on or
+/// off instead, as the app is.
 bool isTrigger(const Parameter& p) {
-    return p.kind == Kind::Reset || p.kind == Kind::Preset || p.kind == Kind::Role;
+    return p.kind == Kind::Reset || p.kind == Kind::PresetStep;
 }
 
 int slotForAddress(AUParameterAddress address) {
@@ -187,8 +190,8 @@ double paramValue(NSDictionary* params, A2aParamIndex index) {
     return [value isKindOfClass:[NSNumber class]] ? value.doubleValue : NAN;
 }
 
-/// The app's value of a dial or Play, in the parameter's units, as the UI
-/// works it out from the app's state. NaN for the buttons that press.
+/// The app's value of a dial, Play or a role, in the parameter's units, as
+/// the UI works it out from the app's state. NaN for the buttons that press.
 double appValueOf(const Parameter& p, HelloA2aController* controller, NSDictionary* params) {
     switch (p.kind) {
         case Kind::Knob:
@@ -204,18 +207,27 @@ double appValueOf(const Parameter& p, HelloA2aController* controller, NSDictiona
             return A2aStyleToKnob(paramValue(params, static_cast<A2aParamIndex>(p.address)));
         case Kind::Play:
             return controller.isPlaying ? 1.0 : 0.0;
+        case Kind::Role: {
+            // Lit as RoleSection.tsx lights it: Auto with no roles.
+            NSArray<NSString*>* roles = controller.roles;
+            bool on = strcmp(p.role, "auto") == 0 ? roles.count == 0 : [roles containsObject:@(p.role)];
+            return on ? 1.0 : 0.0;
+        }
         case Kind::Reset:
-        case Kind::Preset:
-        case Kind::Role:
+        case Kind::PresetStep:
             return NAN;
     }
     return NAN;
 }
 
-/// The IPC message that sets a dial to `value`, in the parameter's units:
-/// the one its control in the UI sends.
+/// The IPC message that sets a dial, Play or a role to `value`, in the
+/// parameter's units: the one its control in the UI sends, setting rather
+/// than toggling.
 NSDictionary* messageFor(const Parameter& p, double value) {
+    bool on = value > 0.5;
     switch (p.kind) {
+        case Kind::Knob:
+            return @{@"type": @"param", @"index": @(p.address), @"value": @(value)};
         case Kind::Mirror:
             return @{@"type": @"setMirror", @"value": @(value / 100.0)};
         case Kind::Style:
@@ -223,16 +235,23 @@ NSDictionary* messageFor(const Parameter& p, double value) {
                 @"type": p.address == A2aParamCoarseStyle ? @"setCoarseStyle" : @"setFineStyle",
                 @"value": @(A2aKnobToStyle(value)),
             };
-        default:
-            return @{@"type": @"param", @"index": @(p.address), @"value": @(value)};
+        case Kind::Play:
+            return @{@"type": @"togglePlay", @"value": @(on)};
+        case Kind::Role:
+            if (strcmp(p.role, "auto") == 0) return @{@"type": @"toggleAutoRole", @"value": @(on)};
+            return @{@"type": @"toggleRole", @"role": @(p.role), @"value": @(on)};
+        case Kind::Reset:
+        case Kind::PresetStep:
+            return nil;
     }
+    return nil;
 }
 
-/// The first preset group's presets, as the UI lists them.
-NSArray* firstPresets(HelloA2aController* controller) {
-    NSDictionary* group = [controller promptPresets].firstObject;
-    NSArray* presets = group[@"presets"];
-    return [presets isKindOfClass:[NSArray class]] ? presets : @[];
+/// The IPC message a press of Reset, Next or Previous preset sends.
+NSDictionary* pressMessageFor(const Parameter& p) {
+    if (p.kind == Kind::Reset) return @{@"type": @"resetModel"};
+    if (p.kind == Kind::PresetStep) return @{@"type": @"stepPreset", @"delta": @(p.delta)};
+    return nil;
 }
 
 }  // namespace
@@ -263,9 +282,9 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
     BOOL _showing;
     // When presses shown from the plugin's UI turn back off. 0 for none.
     NSTimeInterval _pulseEnds[HelloA2aAUParameterQueue::kMaxSlots];
-    // Knobs and Play: the app's value when last seen, and what the plugin
-    // applied from the host this tick, which the app has taken by the next.
-    // NaN for none.
+    // Knobs, Play and the roles: the app's value when last seen, and what the
+    // plugin applied from the host this tick, which the app has taken by the
+    // next. NaN for none.
     double _appValues[HelloA2aAUParameterQueue::kMaxSlots];
     double _applied[HelloA2aAUParameterQueue::kMaxSlots];
 }
@@ -339,67 +358,37 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
         uint32_t bit = 1u << slot;
         const Parameter& p = kParameters[slot];
         if (set & bit) _pulseEnds[slot] = 0;  // The host's value stands.
-        if (isDial(p)) {
-            if (set & bit) [self applyDial:slot controller:controller params:params];
-        } else if (p.kind == Kind::Play) {
-            if ((ons | offs) & bit) [self applyPlay:slot controller:controller];
-        } else if (ons & bit) {
-            [self pressSlot:slot controller:controller];
+        if (isTrigger(p)) {
+            if (ons & bit) [self pressSlot:slot controller:controller];
+        } else if (isDial(p) ? (set & bit) : ((ons | offs) & bit)) {
+            [self applySlot:slot controller:controller params:params];
         }
     }
     [self endPulsesAt:NSProcessInfo.processInfo.systemUptime];
     [self showStateOfController:controller skipping:set appliedBefore:appliedBefore];
 }
 
-- (void)applyDial:(int)slot controller:(HelloA2aController*)controller params:(NSDictionary*)params {
+/// Sets a dial to the host's value, or turns Play or a role on or off, unless
+/// the app has it so already.
+- (void)applySlot:(int)slot controller:(HelloA2aController*)controller params:(NSDictionary*)params {
     const Parameter& p = kParameters[slot];
-    double value = knobValue(_queue.value(slot), p);
+    double value = isDial(p) ? knobValue(_queue.value(slot), p) : (_queue.value(slot) > 0.5f ? 1.0 : 0.0);
     if (sameValue(appValueOf(p, controller, params), value, p)) return;
     _applied[slot] = value;
     NSDictionary* message = messageFor(p, value);
     [controller handleScriptMessage:message[@"type"] body:message];
 }
 
-/// On plays, off stops.
-- (void)applyPlay:(int)slot controller:(HelloA2aController*)controller {
-    BOOL on = _queue.value(slot) > 0.5f;
-    _applied[slot] = on ? 1.0 : 0.0;
-    [controller handleScriptMessage:@"togglePlay" body:@{@"type": @"togglePlay", @"value": @(on)}];
-}
-
 - (void)pressSlot:(int)slot controller:(HelloA2aController*)controller {
-    const Parameter& p = kParameters[slot];
-    switch (p.kind) {
-        case Kind::Reset:
-            [controller handleScriptMessage:@"resetModel" body:@{@"type": @"resetModel"}];
-            break;
-        case Kind::Preset: {
-            NSArray* presets = firstPresets(controller);
-            id presetId = p.preset < (int)presets.count ? presets[p.preset][@"id"] : nil;
-            if ([presetId isKindOfClass:[NSString class]]) {
-                [controller handleScriptMessage:@"selectPreset" body:@{@"type": @"selectPreset", @"id": presetId}];
-            }
-            break;
-        }
-        case Kind::Role:
-            if (strcmp(p.role, "auto") == 0) {
-                [controller handleScriptMessage:@"toggleAutoRole" body:@{@"type": @"toggleAutoRole"}];
-            } else {
-                [controller handleScriptMessage:@"toggleRole" body:@{@"type": @"toggleRole", @"role": @(p.role)}];
-            }
-            break;
-        case Kind::Knob:
-        case Kind::Mirror:
-        case Kind::Style:
-        case Kind::Play:
-            break;
-    }
+    NSDictionary* message = pressMessageFor(kParameters[slot]);
+    [controller handleScriptMessage:message[@"type"] body:message];
 }
 
-/// Shows the app's dial values, and whether it's playing, as they change: so
-/// the DAW sees the plugin's UI, or its transport, change them. Only changes,
-/// and not the host's own: the DAW takes a value the plugin sets for a manual
-/// override, so the plugin never sets one back over the host's.
+/// Shows the app's dial values, whether it's playing and which roles are on,
+/// as they change: so the DAW sees the plugin's UI, its transport, or a
+/// preset change them. Only changes, and not the host's own: the DAW takes a
+/// value the plugin sets for a manual override, so the plugin never sets one
+/// back over the host's.
 - (void)showStateOfController:(HelloA2aController*)controller
                      skipping:(uint32_t)set
                 appliedBefore:(const double*)appliedBefore {
@@ -436,35 +425,18 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
     }
 }
 
-/// Reset, the preset or the role a UI message presses, if it has a
-/// parameter. Play shows the app's playing state instead.
+/// Reset for the UI's Reset, and Next or Previous preset for selecting the
+/// preset that one would. Play and the roles show the app's state instead.
 - (int)slotPressedBy:(NSDictionary*)message controller:(HelloA2aController*)controller {
     NSString* type = message[@"type"];
-    Kind kind;
-    int preset = -1;
-    NSString* role = nil;
-    if ([type isEqual:@"resetModel"]) {
-        kind = Kind::Reset;
-    } else if ([type isEqual:@"toggleAutoRole"] || [type isEqual:@"toggleRole"]) {
-        kind = Kind::Role;
-        role = [type isEqual:@"toggleAutoRole"] ? @"auto" : message[@"role"];
-        if (![role isKindOfClass:[NSString class]]) return -1;
-    } else if ([type isEqual:@"selectPreset"]) {
-        kind = Kind::Preset;
-        NSArray* presets = firstPresets(controller);
-        for (NSUInteger i = 0; i < presets.count; ++i) {
-            if ([presets[i] isKindOfClass:[NSDictionary class]] && [presets[i][@"id"] isEqual:message[@"id"]]) {
-                preset = (int)i;
-                break;
-            }
-        }
-    } else {
-        return -1;
-    }
+    id presetId = message[@"id"];
     for (int slot = 0; slot < kCount; ++slot) {
         const Parameter& p = kParameters[slot];
-        if (p.kind != kind || p.preset != preset) continue;
-        if (kind != Kind::Role || [role isEqualToString:@(p.role)]) return slot;
+        if (p.kind == Kind::Reset && [type isEqual:@"resetModel"]) return slot;
+        if (p.kind == Kind::PresetStep && [type isEqual:@"selectPreset"] &&
+            [presetId isEqual:[controller presetIdSteppedBy:p.delta]]) {
+            return slot;
+        }
     }
     return -1;
 }

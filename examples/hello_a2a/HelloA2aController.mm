@@ -236,6 +236,8 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     AVAudioPlayer* _previewPlayer;
     NSString* _previewingPresetId;
     NSArray<NSDictionary*>* _factoryPresetGroups;
+    // The preset group the UI shows, by its place in `promptPresets`.
+    NSInteger _presetGroup;
     MagentaOnboarding* _onboarding;
     // Held while real-time audio inference is playing so macOS doesn't engage
     // App Nap or coalesce timers when the window is occluded or unfocused.
@@ -928,6 +930,14 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     return _currentPrompt;
 }
 
+- (NSArray<NSString*>*)roles {
+    return rolesForTargetRole(_processor->target_role().load());
+}
+
+- (NSInteger)presetGroup {
+    return _presetGroup;
+}
+
 - (int)virtualCapacity {
     return _config.virtual_capacity;
 }
@@ -964,17 +974,18 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         NSString* role = body[@"role"];
         if ([role isKindOfClass:[NSString class]] && [roleNames() containsObject:role]) {
             NSMutableArray* roles = [rolesForTargetRole(p->target_role().load()) mutableCopy];
-            if ([roles containsObject:role]) {
-                [roles removeObject:role];
-            } else {
-                [roles addObject:role];
-            }
+            BOOL on = body[@"value"] ? [body[@"value"] boolValue] : ![roles containsObject:role];
+            [roles removeObject:role];
+            if (on) [roles addObject:role];
             [self applyParam:A2aParamTargetRole value:targetRoleForRoles(roles)];
         }
     } else if ([type isEqualToString:@"toggleAutoRole"]) {
         BOOL autoOn = rolesForTargetRole(p->target_role().load()).count == 0;
-        NSArray* roles = autoOn ? (_lastRoles ?: roleNames()) : @[];
-        [self applyParam:A2aParamTargetRole value:targetRoleForRoles(roles)];
+        BOOL on = body[@"value"] ? [body[@"value"] boolValue] : !autoOn;
+        if (on != autoOn) {
+            NSArray* roles = on ? @[] : (_lastRoles ?: roleNames());
+            [self applyParam:A2aParamTargetRole value:targetRoleForRoles(roles)];
+        }
     } else if ([type isEqualToString:@"setMirror"]) {
         NSNumber* value = body[@"value"];
         if ([value isKindOfClass:[NSNumber class]]) [self setMirror:value.floatValue];
@@ -988,6 +999,12 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         [self applyParam:A2aParamStyleLinked value:_styleLinked ? 0.0f : 1.0f];
     } else if ([type isEqualToString:@"selectPreset"]) {
         [self selectPresetWithId:body[@"id"]];
+    } else if ([type isEqualToString:@"stepPreset"]) {
+        NSNumber* delta = body[@"delta"];
+        if ([delta isKindOfClass:[NSNumber class]]) [self selectPresetWithId:[self presetIdSteppedBy:delta.integerValue]];
+    } else if ([type isEqualToString:@"selectPresetGroup"]) {
+        NSNumber* index = body[@"index"];
+        if ([index isKindOfClass:[NSNumber class]]) [self selectPresetGroup:index.integerValue];
     } else if ([type isEqualToString:@"savePreset"]) {
         NSString* title = body[@"title"];
         if ([title isKindOfClass:[NSString class]]) [self saveUserPresetWithTitle:title];
@@ -1573,7 +1590,39 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 }
 
 - (void)sendPromptPresets {
-    [self sendStateUpdate:@{@"promptPresets": [self promptPresets]}];
+    [self sendStateUpdate:@{@"promptPresets": [self promptPresets], @"presetGroup": @(_presetGroup)}];
+}
+
+/// The tab the UI shows: a factory group, or the saved presets after them.
+- (void)selectPresetGroup:(NSInteger)index {
+    if (index < 0 || index > (NSInteger)[self factoryPresetGroups].count) return;
+    _presetGroup = index;
+    [self sendStateUpdate:@{@"presetGroup": @(_presetGroup)}];
+}
+
+/// The presets the UI lists in the group it shows, as `promptPresets` lists
+/// them.
+- (NSArray<NSString*>*)shownPresetIds {
+    NSArray<NSDictionary*>* factory = [self factoryPresetGroups];
+    NSArray* ids = _presetGroup < (NSInteger)factory.count ? [factory[_presetGroup][@"presets"] valueForKey:@"id"]
+                                                           : [self orderedUserPresetIds];
+    NSMutableArray<NSString*>* listed = [NSMutableArray array];
+    for (id presetId in ids) {
+        if ([self presetWithId:presetId]) [listed addObject:presetId];
+    }
+    return listed;
+}
+
+/// Round from either end. With none of the group's presets selected, it
+/// steps from just before the first, or after the last.
+- (NSString*)presetIdSteppedBy:(NSInteger)delta {
+    NSArray<NSString*>* ids = [self shownPresetIds];
+    NSInteger count = (NSInteger)ids.count;
+    if (count == 0) return nil;
+    NSString* currentId = _currentPrompt[@"id"];
+    NSUInteger current = currentId ? [ids indexOfObject:currentId] : NSNotFound;
+    NSInteger from = current != NSNotFound ? (NSInteger)current : (delta > 0 ? -1 : count);
+    return ids[((from + delta) % count + count) % count];
 }
 
 /// What the UI lists for each preset; IDs without a readable preset are skipped.
@@ -1650,6 +1699,8 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         return;
     }
     [self writeUserPresetOrder];
+    // The saved presets show, the new one ready to rename.
+    _presetGroup = (NSInteger)[self factoryPresetGroups].count;
     [self sendPromptPresets];
     [self selectPresetWithId:presetId];
     [self sendEvent:@"presetSaved" value:presetId];

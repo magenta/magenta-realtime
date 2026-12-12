@@ -115,11 +115,23 @@ export type A2aMessage =
   | {type: 'clearPrompt'}
   | {type: 'loadAudioPrompt'}
   | {type: 'selectPreset'; id: string}
+  /**
+   * Selects the preset `delta` places on in the shown group (`presetGroup`),
+   * round from either end. With none of its presets selected, 1 selects the
+   * first and -1 the last.
+   */
+  | {type: 'stepPreset'; delta: number}
+  /** Shows the group at `index` in `promptPresets`. */
+  | {type: 'selectPresetGroup'; index: number}
   /** Role names, e.g. 'bass'; native maps them to TargetRole. */
   | {type: 'setRoles'; roles: string[]}
-  | {type: 'toggleRole'; role: string}
-  /** Turns Auto (no roles) on, or off again restoring the last roles. */
-  | {type: 'toggleAutoRole'}
+  /** With `value`, turns the role on or off rather than toggling it. */
+  | {type: 'toggleRole'; role: string; value?: boolean}
+  /**
+   * Turns Auto (no roles) on, or off again restoring the last roles. With
+   * `value`, turns it on or off rather than toggling it.
+   */
+  | {type: 'toggleAutoRole'; value?: boolean}
   /**
    * 0 follows the prompt, 1 mirrors the input. Native routes it to Live Input
    * Style or to Coarse and Fine Style, depending on `mirrorGuided`.
@@ -365,6 +377,11 @@ export interface A2aNativeState {
   inputDevices?: AudioDeviceInfo[];
   outputDevices?: AudioDeviceInfo[];
   promptPresets?: PresetGroup[];
+  /**
+   * The group shown, by its place in `promptPresets`: the one `stepPreset`
+   * steps through. Saving a preset shows the saved presets.
+   */
+  presetGroup?: number;
   /** Id of the preset whose preview is playing; `null` when none is. */
   previewingPreset?: string | null;
   /** The prompt conditioning the model; `null` when none has been set. */
@@ -395,7 +412,10 @@ export interface A2aNativeEvents {
   midiEvent: MidiEvent;
   /** The Processor restarted (reset, model or settings change); frame time starts over. */
   timelineReset: null;
-  /** Id of the user preset just saved; sent after `promptPresets` includes it. */
+  /**
+   * Id of the user preset just saved; sent after `promptPresets` includes it
+   * and `presetGroup` shows it.
+   */
   presetSaved: string;
   /** A device change restored a saved offset (the new value). */
   ioOffsetRecalled: number;
