@@ -9,6 +9,11 @@ declare global {
   interface Window {
     /** Set by the native host (MagentaWebHostController) before the UI loads. */
     __HOST_MODE__?: 'standalone' | 'auv3';
+    /**
+     * Also set before the UI loads: state the first render needs, which a push
+     * would only bring after it (`controlLabels`).
+     */
+    __INITIAL_STATE__?: A2aNativeState;
   }
 }
 
@@ -331,7 +336,8 @@ export interface A2aNativeState {
   paramSpecs?: Partial<Record<A2aParamIndex, ParamSpec>>;
   /**
    * Labels for the MIDI-mappable controls that aren't params, by MIDI target
-   * ID (midiTargets.ts). Native owns them, as the labels in `paramSpecs`.
+   * ID (midiTargets.ts). Native owns them, as the labels in `paramSpecs`, and
+   * gives them in `window.__INITIAL_STATE__`, so the first render has them.
    */
   controlLabels?: Record<string, string>;
   isPlaying?: boolean;

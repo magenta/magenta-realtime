@@ -24,10 +24,10 @@ The plugin is the app, built for a DAW. It builds in the app's `HelloA2aControll
 
 | In the app | For the plugin |
 | --- | --- |
-| `HelloA2aParams.h` | The controls' ranges, labels, units and percentage display (`kA2aParamSpecs`), the labels of the buttons (`kA2aControlLabels`), and how Mirror and the Style knobs show Coarse and Fine Style. The controller sends them to the UI (`paramSpecs`, `controlLabels`), and the AU parameters take theirs from the same tables |
+| `HelloA2aParams.h` | The controls' ranges, labels, units and percentage display (`kA2aParamSpecs`), the labels of the buttons (`kA2aControlLabels`), and how Mirror and the Style knobs show Coarse and Fine Style. The controller gives them to the UI (`paramSpecs`, and `controlLabels` before it loads), and the AU parameters take theirs from the same tables |
 | `HelloA2aController.h`, *For hosts* | What the plugin follows (`paramsState`, `isPlaying`, `isLoading`, `isCalibrating`, `mirrorGuided`, `modelName`, `currentPrompt`, `roles`, `presetGroup`, …), `presetIdSteppedBy:`, `applyParam:value:persist:` for restoring a project, `selectStartModel`, and `directMidiEnabled` |
 | `HelloA2aAudioIO.h` | `requiresMicPermission`, which calibration checks |
-| `MagentaWebHostController.h` | `tickWhileHidden`, so the controller keeps ticking with the plugin's window closed |
+| `MagentaWebHostController.h` | `tickWhileHidden`, so the controller keeps ticking with the plugin's window closed; `initialUIState`, which gives the UI the buttons' labels before its first render, as when they were the UI's own |
 | `ui/src/ipc.ts` | `isAUv3` (`window.__HOST_MODE__`), which leaves out the controls the DAW handles |
 
 The plugin's own files:

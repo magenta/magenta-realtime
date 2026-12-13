@@ -26,6 +26,11 @@
 /// its UI is closed. NO by default.
 @property (nonatomic, assign) BOOL tickWhileHidden;
 
+/// Given to the UI before its scripts run, as `window.__INITIAL_STATE__`:
+/// state its first render needs, which a push only brings after that render.
+/// Must be JSON serializable. Nil, the default, gives none.
+@property (nonatomic, copy) NSDictionary* initialUIState;
+
 /// Serializes `state` to JSON and passes it to `window.updateState` in the UI.
 - (void)sendStateUpdate:(NSDictionary*)state;
 

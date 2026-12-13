@@ -77,10 +77,11 @@ export function useFrame(): A2aFrame | null {
  * arrive every 40 ms and most of the UI doesn't need to re-render with them.
  */
 export function useA2aState() {
-  const [state, setState] = useState<A2aState>({
-    params: {},
+  const [state, setState] = useState<A2aState>(() => ({
+    ...window.__INITIAL_STATE__,
+    params: {...window.__INITIAL_STATE__?.params},
     calibrationLog: [],
-  });
+  }));
 
   useEffect(() => {
     const onLocalParam = (index: A2aParamIndex, value: number) =>

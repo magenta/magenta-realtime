@@ -60,6 +60,13 @@
             @"window.onerror = function(msg, url, line, col, error) { window.webkit.messageHandlers.auHost.postMessage({type:'log', value:'JS Error: '+msg+ ' @ line '+line}); };"
             @"var origLog = console.log; console.log = function(msg) { window.webkit.messageHandlers.auHost.postMessage({type:'log', value:''+msg}); origLog(msg); };",
             self.hostMode ?: @"standalone"];
+        if (self.initialUIState) {
+            NSData* json = [NSJSONSerialization dataWithJSONObject:self.initialUIState options:0 error:nil];
+            if (json) {
+                js = [js stringByAppendingFormat:@"window.__INITIAL_STATE__ = %@;",
+                                                 [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
+            }
+        }
         WKUserScript *script = [[WKUserScript alloc] initWithSource:js injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
         [config.userContentController addUserScript:script];
         [config.userContentController addScriptMessageHandler:self name:@"auHost"];

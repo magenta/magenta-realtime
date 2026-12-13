@@ -251,6 +251,8 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         self.appKeyPrefix = @"HelloA2a";
         self.uiDirectoryName = @"ui";
         self.devServerPort = 62422;
+        // Before the UI loads, so its first render labels the controls.
+        self.initialUIState = @{@"controlLabels": [self controlLabelsState]};
 
         _processor = processor;
         _launch = launchOptions;
@@ -876,7 +878,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         if (update) [weakSelf sendStateUpdate:@{@"update": update}];
     }];
     [self sendStateUpdate:@{@"uiPrefs": [[NSUserDefaults standardUserDefaults] dictionaryForKey:kUiPrefsKey] ?: @{}}];
-    [self sendStateUpdate:@{@"paramSpecs": [self paramSpecsState], @"controlLabels": [self controlLabelsState]}];
+    [self sendStateUpdate:@{@"paramSpecs": [self paramSpecsState]}];
     [self sendStateUpdate:[_onboarding initialState]];
     [self sendModelList];
     [self sendDevices];
