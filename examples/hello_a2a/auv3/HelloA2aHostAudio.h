@@ -1,5 +1,6 @@
 #pragma once
 #import <AudioToolbox/AudioToolbox.h>
+#import "HelloA2aAudioIO.h"
 #include <atomic>
 #include <cstdint>
 #include <vector>
@@ -10,18 +11,14 @@
 /// for devices: the host's input goes into the processor's mic rings, and the
 /// output rings go back out to the host, resampled to and from 48 kHz.
 ///
-/// The controller drives it through the `HelloA2aAudioIO` stand-in in
-/// HelloA2aHostAudioIO.mm, which finds it by processor, as if it were a
-/// device pair.
+/// The controller drives it through `HelloA2aHostAudioIO`, which conforms to
+/// `@protocol HelloA2aAudioIO` and wraps this instance directly.
 class HelloA2aHostAudio {
 public:
     explicit HelloA2aHostAudio(hello_a2a::HelloA2aProcessor* processor);
     ~HelloA2aHostAudio();
     HelloA2aHostAudio(const HelloA2aHostAudio&) = delete;
     HelloA2aHostAudio& operator=(const HelloA2aHostAudio&) = delete;
-
-    /// The instance made for `processor`, or null.
-    static HelloA2aHostAudio* forProcessor(hello_a2a::HelloA2aProcessor* processor);
 
     hello_a2a::HelloA2aProcessor* processor() const { return processor_; }
 
@@ -32,19 +29,19 @@ public:
     // ─── Render thread ───────────────────────────────────────────────────────
     /// Standard (deinterleaved float) buffers at the allocated rate. `input`
     /// is null when nothing is connected. Returns false when it wrote silence.
-    /// Offline renders wait for the model instead of reading an underrun.
-    bool render(const AudioBufferList* input, AudioBufferList* output, UInt32 frames, bool offline);
+    bool render(const AudioBufferList* input, AudioBufferList* output, UInt32 frames);
     void set_transport_moving(bool moving) {
         transport_moving.store(moving, std::memory_order_relaxed);
         transport_known.store(true, std::memory_order_relaxed);
     }
 
     // ─── Shared with the main thread ─────────────────────────────────────────
-    // Set by the HelloA2aAudioIO stand-in: whether output plays the rings and
-    // input feeds them, as its engines running would.
+    // Set by `HelloA2aHostAudioIO`: whether output plays the rings and input
+    // feeds them, as CoreAudio engines running would.
     std::atomic<bool> output_running{false};
     std::atomic<bool> input_feeding{false};
     std::atomic<bool> reset_input_converter{false};
+    std::atomic<bool> reset_output_converter{false};
     // Set by render: the selected input channels' peaks since last taken,
     // the host's buffer size, and its transport.
     std::atomic<float> input_peak_l{0.0f};
@@ -78,9 +75,16 @@ private:
     std::vector<uint8_t> in48_list_, out_list_;
     // The current render call's, for the converters' callbacks.
     uint64_t now_ns_ = 0;
-    bool offline_ = false;
     const float* supply_l_ = nullptr;
     const float* supply_r_ = nullptr;
     UInt32 supply_frames_ = 0;
     UInt32 supplied_ = 0;
 };
+
+/// `HelloA2aAudioIO` implementation backed by `HelloA2aHostAudio`, exposing
+/// the host's track as the single input and output.
+@interface HelloA2aHostAudioIO : NSObject <HelloA2aAudioIO>
+
+- (instancetype)initWithHostAudio:(HelloA2aHostAudio*)hostAudio;
+
+@end

@@ -60,19 +60,24 @@ static NSArray<NSNumber*>* unsavedParams() {
     BOOL _restoring;
     NSString* _restoreModel;
     NSDictionary* _restorePrompt;
+    BOOL _restoreClearPrompt;
     NSDictionary* _restorePromptParams;
     NSDictionary* _restoreMirror;
 }
 
 - (instancetype)initWithProcessor:(std::shared_ptr<HelloA2aProcessor>)processor
                         hostAudio:(std::shared_ptr<HelloA2aHostAudio>)hostAudio {
-    // A plugin has no command line.
-    if (self = [super initWithProcessor:processor.get() launchOptions:HelloA2aLaunchOptions()]) {
+    // A plugin has no command line; inject the host audio bridge directly.
+    HelloA2aHostAudioIO* audioIO = [[HelloA2aHostAudioIO alloc] initWithHostAudio:hostAudio.get()];
+    if (self = [super initWithProcessor:processor.get() audioIO:audioIO launchOptions:HelloA2aLaunchOptions()]) {
         _processorOwner = std::move(processor);
         _host = std::move(hostAudio);
         self.hostMode = @"auv3";
         self.tickWhileHidden = YES;
         [self useTrackChannels];
+        NSDictionary<NSString*, NSNumber*>* params = [self paramsState];
+        [self updateHostLatencyWithParams:params];
+        [self updateProjectStateWithParams:params];
     }
     return self;
 }
@@ -111,10 +116,10 @@ static NSArray<NSNumber*>* unsavedParams() {
     [self followHostTransport];
     [self refreshDevicesIfFormatChanged];
     [self continueRestore];
-    NSDictionary* params = [self paramsState];
+    NSDictionary<NSString*, NSNumber*>* params = [self paramsState];
     [self updateHostLatencyWithParams:params];
     [self updateProjectStateWithParams:params];
-    if (self.tickHandler) self.tickHandler();
+    if (self.tickHandler) self.tickHandler(params);
 }
 
 // ─── Change: runs with its window closed ─────────────────────────────────────
@@ -142,7 +147,7 @@ static NSArray<NSNumber*>* unsavedParams() {
     // Calibration starts and stops playing itself.
     if (self.isCalibrating) return;
     if (moving) [self startIfNeeded];
-    [self handleScriptMessage:@"togglePlay" body:@{@"type": @"togglePlay", @"value": @(moving)}];
+    [self setPlaying:moving];
 }
 
 /// The track's channel count can change whenever the host reallocates.
@@ -150,7 +155,7 @@ static NSArray<NSNumber*>* unsavedParams() {
     uint32_t generation = _host->format_generation.load();
     if (generation == _formatGeneration) return;
     _formatGeneration = generation;
-    [self handleScriptMessage:@"listDevices" body:@{@"type": @"listDevices"}];
+    [self sendDevices];
 }
 
 /// With the Channel menu hidden (`isAUv3` in the UI), the track's channels
@@ -182,8 +187,9 @@ static NSArray<NSNumber*>* unsavedParams() {
 // ─── Change: saves with the project ──────────────────────────────────────────
 // The app starts fresh each launch; a plugin comes back with its project.
 
-/// The model, params, prompt and preset group. While a restore is in progress
-/// the restored state stands, so saving early doesn't lose it.
+/// The model, params, prompt, preset group and playout cushion. While a
+/// restore is in progress the restored state stands, so saving early doesn't
+/// lose it.
 - (void)updateProjectStateWithParams:(NSDictionary*)params {
     if (_restoring) return;
     NSMutableDictionary* state = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"version"];
@@ -194,8 +200,9 @@ static NSArray<NSNumber*>* unsavedParams() {
     // Which of the params Mirror was setting.
     state[@"mirrorGuided"] = @(self.mirrorGuided);
     if (self.currentPrompt) state[@"prompt"] = self.currentPrompt;
-    // What Next and Previous preset step through.
-    state[@"presetGroup"] = @(self.presetGroup);
+    // What Next and Previous preset step through (stable key, not list index).
+    state[@"presetGroup"] = self.presetGroupKey;
+    state[@"virtualCapacity"] = @(self.virtualCapacity);
     if (![state isEqualToDictionary:self.projectState]) self.projectState = state;
 }
 
@@ -215,8 +222,12 @@ static NSArray<NSNumber*>* unsavedParams() {
     }
     _restorePromptParams = promptParamValues;
     _restoreMirror = [self mirrorInParams:params guided:[state[@"mirrorGuided"] boolValue]];
-    if ([state[@"presetGroup"] isKindOfClass:[NSNumber class]]) {
-        [super handleScriptMessage:@"selectPresetGroup" body:@{@"type": @"selectPresetGroup", @"index": state[@"presetGroup"]}];
+
+    id presetGroup = state[@"presetGroup"];
+    if ([presetGroup isKindOfClass:[NSString class]]) {
+        [self selectPresetGroupByKey:presetGroup];
+    } else if ([presetGroup isKindOfClass:[NSNumber class]]) {
+        [self selectPresetGroup:[presetGroup integerValue]];
     }
 
     // Without a model, one loads as it would for a new instance: when the
@@ -225,8 +236,20 @@ static NSArray<NSNumber*>* unsavedParams() {
     if (model.length > 0) _started = YES;
     _restoreModel = model.length > 0 && ![model isEqualToString:self.modelName] ? model : nil;
 
+    // Apply virtualCapacity before loading the model so we don't restart twice.
+    if ([state[@"virtualCapacity"] isKindOfClass:[NSNumber class]]) {
+        BOOL needsRestart = !_restoreModel && self.modelName.length > 0;
+        [self setVirtualCapacity:[state[@"virtualCapacity"] intValue] restart:needsRestart];
+    }
+
     NSDictionary* prompt = [state[@"prompt"] isKindOfClass:[NSDictionary class]] ? state[@"prompt"] : nil;
-    _restorePrompt = prompt && ![self isCurrentPrompt:prompt] ? prompt : nil;
+    if (prompt) {
+        _restorePrompt = ![self isCurrentPrompt:prompt] ? prompt : nil;
+        _restoreClearPrompt = NO;
+    } else {
+        _restorePrompt = nil;
+        _restoreClearPrompt = (self.currentPrompt != nil);
+    }
     [self continueRestore];
 }
 
@@ -239,21 +262,34 @@ static NSArray<NSNumber*>* unsavedParams() {
         if (self.isLoading) return;
         NSString* model = _restoreModel;
         _restoreModel = nil;
-        [super handleScriptMessage:@"selectModel" body:@{@"type": @"selectModel", @"name": model}];
+        [self selectModel:model persist:NO];
         // A model that's no longer downloaded doesn't load; the app's start
         // model does instead.
         [self selectStartModel];
+        if (!self.isLoading && self.modelName.length == 0) {
+            // No model is installed to load; finish instead of wedging saves.
+            _restorePrompt = nil;
+            _restoreClearPrompt = NO;
+            _restoreMirror = nil;
+            _restoring = NO;
+        }
         return;
     }
-    if (_restorePrompt || _restoreMirror) {
-        if (self.isLoading || self.modelName.length == 0) return;
+    if (_restorePrompt || _restoreClearPrompt || _restoreMirror) {
+        if (self.isLoading) return;
         NSDictionary* prompt = _restorePrompt;
+        BOOL clearPrompt = _restoreClearPrompt;
         NSDictionary* mirror = _restoreMirror;
         _restorePrompt = nil;
+        _restoreClearPrompt = NO;
         _restoreMirror = nil;
-        if (prompt) {
-            [self applyRestoredPrompt:prompt];
-            [self applyRestoredParams:_restorePromptParams];
+        if (self.modelName.length > 0) {
+            if (prompt) {
+                [self applyRestoredPrompt:prompt];
+                [self applyRestoredParams:_restorePromptParams];
+            } else if (clearPrompt) {
+                [self clearPrompt];
+            }
         }
         if (mirror) [self applyRestoredMirror:mirror];
     }
@@ -264,10 +300,13 @@ static NSArray<NSNumber*>* unsavedParams() {
 /// parameters is newer than the project's, so the restore leaves it be. A
 /// Mirror position set then is the one applied once the model has decided
 /// what Mirror sets; Mirror's params set otherwise are left be too. The
-/// restore's own messages go straight to the app.
+/// restore calls typed methods directly, so it never trips this.
 - (void)keepNewerThanRestore:(NSString*)type body:(NSDictionary*)body {
     if (!_restoring) return;
-    if ([promptMessages() containsObject:type]) _restorePrompt = nil;
+    if ([promptMessages() containsObject:type]) {
+        _restorePrompt = nil;
+        _restoreClearPrompt = NO;
+    }
     if ([type isEqualToString:@"setMirror"]) {
         if ([body[@"value"] isKindOfClass:[NSNumber class]]) _restoreMirror = @{@"guided": @NO, @"position": body[@"value"]};
     } else if ([mirrorParamMessages() containsObject:type] ||
@@ -294,9 +333,9 @@ static NSArray<NSNumber*>* unsavedParams() {
     id presetId = prompt[@"id"];
     id text = prompt[@"name"];
     if ([kind isEqual:@"preset"] && [presetId isKindOfClass:[NSString class]]) {
-        [super handleScriptMessage:@"selectPreset" body:@{@"type": @"selectPreset", @"id": presetId}];
+        [self selectPresetWithId:presetId];
     } else if ([kind isEqual:@"text"] && [text isKindOfClass:[NSString class]]) {
-        [super handleScriptMessage:@"textPrompt" body:@{@"type": @"textPrompt", @"value": text}];
+        [self setTextPrompt:text];
     }
 }
 
@@ -325,10 +364,9 @@ static NSArray<NSNumber*>* unsavedParams() {
 /// sets them both then and now, else the position.
 - (void)applyRestoredMirror:(NSDictionary*)mirror {
     if ([mirror[@"guided"] boolValue] && self.mirrorGuided) {
-        [super handleScriptMessage:@"setCoarseStyle" body:@{@"type": @"setCoarseStyle", @"value": mirror[@"coarse"]}];
-        [super handleScriptMessage:@"setFineStyle" body:@{@"type": @"setFineStyle", @"value": mirror[@"fine"]}];
+        [self setCoarseStyle:[mirror[@"coarse"] floatValue] fineStyle:[mirror[@"fine"] floatValue]];
     } else {
-        [super handleScriptMessage:@"setMirror" body:@{@"type": @"setMirror", @"value": mirror[@"position"]}];
+        [self setMirror:[mirror[@"position"] floatValue]];
     }
 }
 
@@ -347,11 +385,16 @@ static NSArray<NSNumber*>* unsavedParams() {
     }
 }
 
-// ─── Change: MIDI comes from the DAW ─────────────────────────────────────────
-// The DAW maps MIDI to the plugin's parameters (HelloA2aAUParameters), so
-// the app doesn't open MIDI sources of its own.
+// ─── Change: DAW owns MIDI and recording ─────────────────────────────────────
+// The DAW maps MIDI to the plugin's parameters (HelloA2aAUParameters) and
+// records the track itself, so the app opens no MIDI sources and doesn't
+// buffer export audio in RAM.
 
 - (BOOL)directMidiEnabled {
+    return NO;
+}
+
+- (BOOL)recordExportEnabled {
     return NO;
 }
 

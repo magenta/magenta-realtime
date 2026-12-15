@@ -12,6 +12,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "magenta_paths.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -178,9 +179,12 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     HelloA2aLaunchOptions _launch;
     /// The command-line model, listed for this run only.
     NSString* _launchModelName;
-    HelloA2aAudioIO* _audioIO;
+    id<HelloA2aAudioIO> _audioIO;
     BOOL _sendingInputLevels;
     HelloA2aCalibration* _calibration;
+    dispatch_queue_t _lifecycleQueue;
+    BOOL _shutDown;
+    std::atomic<bool> _shuttingDown;
     NSString* _modelName;
     NSString* _lastError;
     // Errors the app stays stuck on until fixed, keyed by kind (`model`,
@@ -245,6 +249,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 }
 
 - (instancetype)initWithProcessor:(HelloA2aProcessor*)processor
+                          audioIO:(id<HelloA2aAudioIO>)audioIO
                     launchOptions:(const HelloA2aLaunchOptions&)launchOptions {
     if (self = [super initWithNibName:nil bundle:nil]) {
         self.initialViewSize = NSMakeSize(1200, 750);
@@ -255,7 +260,10 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         self.initialUIState = @{@"controlLabels": [self controlLabelsState]};
 
         _processor = processor;
+        _config.record_export = self.recordExportEnabled;
         _launch = launchOptions;
+        _lifecycleQueue = dispatch_queue_create("com.google.hello_a2a.lifecycle", DISPATCH_QUEUE_SERIAL);
+        _shuttingDown.store(false);
         _silenceCountdownSec = 10.0f;
         _silenceRemaining = -1.0;
         _errors = [NSMutableDictionary dictionary];
@@ -264,7 +272,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         NSString* customResources = [[NSUserDefaults standardUserDefaults] stringForKey:@"MagentaRT_CustomResourcesPath"];
         [self useResourcesAt:customResources ?: [NSString stringWithUTF8String:magentart::paths::get_resources_dir().c_str()]];
         _processor->paused().store(true);
-        _audioIO = [[HelloA2aAudioIO alloc] initWithProcessor:processor];
+        _audioIO = audioIO;
         [self restoreAudioDevices];
         [self loadIoOffset];
         _calibration = [[HelloA2aCalibration alloc] initWithProcessor:processor audioIO:_audioIO];
@@ -526,10 +534,17 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 }
 
 - (void)shutdown {
+    _shutDown = YES;
+    _shuttingDown.store(true);
     [self setAppNapDisabled:NO];
     [self stopPreview];
     [_audioIO stop];
-    _processor->stop();
+    // Serialize with any in-flight `restartProcessorReinitializing:` so
+    // `stop()` never races with `init()` or `start_and_prime()`.
+    HelloA2aProcessor* p = _processor;
+    dispatch_sync(_lifecycleQueue, ^{
+        p->stop();
+    });
 }
 
 - (void)setupCallbacks {
@@ -861,6 +876,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 }
 
 - (void)sendSlowState {
+    if (!self.webView) return;
     NSDictionary* state = [self slowState];
     if ([state isEqualToDictionary:_lastSlowState]) return;
     _lastSlowState = state;
@@ -908,6 +924,10 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     return YES;
 }
 
+- (BOOL)recordExportEnabled {
+    return YES;
+}
+
 - (BOOL)isPlaying {
     return _isPlaying;
 }
@@ -940,8 +960,38 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     return _presetGroup;
 }
 
+- (NSString*)presetGroupKey {
+    NSArray<NSDictionary*>* factory = [self factoryPresetGroups];
+    if (_presetGroup < (NSInteger)factory.count) {
+        NSString* name = factory[_presetGroup][@"name"];
+        return [NSString stringWithFormat:@"factory:%@", [name isKindOfClass:[NSString class]] ? name : @""];
+    }
+    return @"user";
+}
+
 - (int)virtualCapacity {
     return _config.virtual_capacity;
+}
+
+- (void)setVirtualCapacity:(int)virtualCapacity restart:(BOOL)restart {
+    if (virtualCapacity <= HelloA2aProcessor::kFrameSamples) return;
+    if (_config.virtual_capacity == virtualCapacity) return;
+    _config.virtual_capacity = virtualCapacity;
+    if (restart) [self restartProcessor];
+}
+
+- (void)setTextPrompt:(NSString*)text {
+    if (![text isKindOfClass:[NSString class]]) return;
+    _processor->set_text_prompt(text.UTF8String);
+    _currentPrompt = text.length > 0 ? @{@"kind": @"text", @"name": text} : nil;
+    [self resetStyleTweaks];
+}
+
+- (void)clearPrompt {
+    // An empty text prompt clears text, preset and audio prompts alike.
+    _processor->set_text_prompt("");
+    _currentPrompt = nil;
+    [self resetStyleTweaks];
 }
 
 // ─── Script messages ─────────────────────────────────────────────────────────
@@ -954,17 +1004,9 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     } else if ([type isEqualToString:@"resetGenerationParams"]) {
         [self resetGenerationParams];
     } else if ([type isEqualToString:@"textPrompt"]) {
-        NSString* text = body[@"value"];
-        if ([text isKindOfClass:[NSString class]]) {
-            p->set_text_prompt(text.UTF8String);
-            _currentPrompt = text.length > 0 ? @{@"kind": @"text", @"name": text} : nil;
-            [self resetStyleTweaks];
-        }
+        [self setTextPrompt:body[@"value"]];
     } else if ([type isEqualToString:@"clearPrompt"]) {
-        // An empty text prompt clears text, preset and audio prompts alike.
-        p->set_text_prompt("");
-        _currentPrompt = nil;
-        [self resetStyleTweaks];
+        [self clearPrompt];
     } else if ([type isEqualToString:@"loadAudioPrompt"]) {
         [self runOpenPanelForAudio:@"Select an audio file for the prompt" completion:^(NSURL* url) {
             [self loadAudioPromptAtURL:url presetName:nil];
@@ -1277,9 +1319,9 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 
 /// Loops bundled demo audio as the input and starts playing.
 - (void)startDemo:(NSInteger)index {
-    NSString* path = [[NSBundle mainBundle] pathForResource:[NSString stringWithFormat:@"demo%ld", (long)index]
-                                                     ofType:@"m4a"
-                                                inDirectory:@"demo"];
+    NSString* path = [[NSBundle bundleForClass:[self class]] pathForResource:[NSString stringWithFormat:@"demo%ld", (long)index]
+                                                                      ofType:@"m4a"
+                                                                 inDirectory:@"demo"];
     if (!path) {
         _lastError = [NSString stringWithFormat:@"Demo %ld not found", (long)index];
         return;
@@ -1301,6 +1343,10 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 }
 
 - (void)selectModel:(NSString*)name {
+    [self selectModel:name persist:YES];
+}
+
+- (void)selectModel:(NSString*)name persist:(BOOL)persist {
     if ([name isEqualToString:_launchModelName]) {
         [self loadModelAtPath:_launch.model_dir name:name];
         return;
@@ -1314,7 +1360,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         [self setError:[NSString stringWithFormat:@"Couldn't load %@: its files are missing or incomplete.", name] kind:@"model"];
         return;
     }
-    [[NSUserDefaults standardUserDefaults] setObject:name forKey:kModelNameKey];
+    if (persist) [[NSUserDefaults standardUserDefaults] setObject:name forKey:kModelNameKey];
     [self loadModelAtPath:modelDir name:name];
 }
 
@@ -1342,7 +1388,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 /// `completion` runs once the processor is back and audio has resumed; not
 /// if the restart doesn't happen or fails.
 - (void)restartProcessorReinitializing:(BOOL)reinitialize completion:(void (^)(void))completion {
-    if (_config.model_dir.empty() || _isLoading) return;
+    if (_shutDown || _config.model_dir.empty() || _isLoading) return;
     // Nothing to reset into if the last init failed.
     if (!_isInitialized) reinitialize = YES;
     _isLoading = YES;
@@ -1357,17 +1403,17 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     _processor->stop();
     // Async so it queues behind any frames the old session already dispatched.
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self sendEvent:@"timelineReset" value:nil];
+        if (!self->_shutDown) [self sendEvent:@"timelineReset" value:nil];
     });
 
     HelloA2aProcessor* p = _processor;
     HelloA2aProcessor::Config config = _config;
 
     // Everything below can block for seconds: init loads and warms the model,
-    // and priming waits on real model steps. The engines are already paused
-    // and the inference thread is joined, so nothing else touches the rings
-    // until we are done.
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    // and priming waits on real model steps. Serialized on `_lifecycleQueue`
+    // so `shutdown` never races with `init()` or `start_and_prime()`.
+    dispatch_async(_lifecycleQueue, ^{
+        if (self->_shuttingDown.load()) return;
         if (reinitialize) {
             // init() replaces the processor's MusicCoCa engine, whose prompt
             // encoder runs on a detached thread that may still be using it
@@ -1377,6 +1423,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
                 BOOL fileFailed = p->input_file_failed();
                 NSString* detail = [NSString stringWithUTF8String:initError.c_str()];
                 dispatch_async(dispatch_get_main_queue(), ^{
+                    if (self->_shutDown) return;
                     if (fileFailed) {
                         [self setError:@"Couldn't open that audio file." kind:@"inputFile"];
                     } else {
@@ -1388,6 +1435,10 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
                 });
                 return;
             }
+        }
+        if (self->_shuttingDown.load()) {
+            p->stop();
+            return;
         }
 
         p->ring_L().reset();
@@ -1408,8 +1459,13 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         // priming here, a calibration run right after a reset reads a
         // near-empty output queue and lands a too-large offset.
         p->start_and_prime(); // Returns paused.
+        if (self->_shuttingDown.load()) {
+            p->stop();
+            return;
+        }
 
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_shutDown) return;
             self->_isInitialized = YES;
             self->_isLoading = NO;
             self->_guidanceAvailable = p->has_logit_guidance();
@@ -1460,7 +1516,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 }
 
 - (NSString*)presetsDir {
-    return [[NSBundle mainBundle].resourcePath stringByAppendingPathComponent:@"presets"];
+    return [[NSBundle bundleForClass:[self class]].resourcePath stringByAppendingPathComponent:@"presets"];
 }
 
 /// Saved presets live outside the bundle: writing there would break its
@@ -1530,8 +1586,10 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     for (NSString* file in files) {
         if ([file hasPrefix:@"."] || ![file.pathExtension.lowercaseString isEqualToString:@"json"]) continue;
         NSString* presetId = file.stringByDeletingPathExtension;
+        NSDictionary* preset = [self presetWithId:presetId];
+        if (!preset) continue;
         [unlisted addObject:presetId];
-        NSNumber* time = [self presetWithId:presetId][@"created"];
+        NSNumber* time = preset[@"created"];
         created[presetId] = [time isKindOfClass:[NSNumber class]] ? time : @0;
     }
     NSMutableArray<NSString*>* ordered = [NSMutableArray array];
@@ -1602,12 +1660,33 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     [self sendStateUpdate:@{@"presetGroup": @(_presetGroup)}];
 }
 
+- (void)selectPresetGroupByKey:(NSString*)key {
+    if (![key isKindOfClass:[NSString class]]) return;
+    NSArray<NSDictionary*>* factory = [self factoryPresetGroups];
+    if ([key isEqualToString:@"user"]) {
+        [self selectPresetGroup:(NSInteger)factory.count];
+        return;
+    }
+    if ([key hasPrefix:@"factory:"]) {
+        NSString* name = [key substringFromIndex:@"factory:".length];
+        for (NSUInteger i = 0; i < factory.count; ++i) {
+            if ([factory[i][@"name"] isEqual:name]) {
+                [self selectPresetGroup:(NSInteger)i];
+                return;
+            }
+        }
+    }
+}
+
 /// The presets the UI lists in the group it shows, as `promptPresets` lists
 /// them.
 - (NSArray<NSString*>*)shownPresetIds {
     NSArray<NSDictionary*>* factory = [self factoryPresetGroups];
-    NSArray* ids = _presetGroup < (NSInteger)factory.count ? [factory[_presetGroup][@"presets"] valueForKey:@"id"]
-                                                           : [self orderedUserPresetIds];
+    if (_presetGroup >= (NSInteger)factory.count) {
+        // `orderedUserPresetIds` already filters to readable presets.
+        return [self orderedUserPresetIds];
+    }
+    NSArray* ids = [factory[_presetGroup][@"presets"] valueForKey:@"id"];
     NSMutableArray<NSString*>* listed = [NSMutableArray array];
     for (id presetId in ids) {
         if ([self presetWithId:presetId]) [listed addObject:presetId];
@@ -1625,6 +1704,32 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     NSUInteger current = currentId ? [ids indexOfObject:currentId] : NSNotFound;
     NSInteger from = current != NSNotFound ? (NSInteger)current : (delta > 0 ? -1 : count);
     return ids[((from + delta) % count + count) % count];
+}
+
+/// +1 if selecting `presetId` steps to the next preset in the shown group,
+/// -1 for the previous preset (preferring direct neighbours over wrap-around,
+/// so 2-preset groups reach both directions), or 0 otherwise.
+- (NSInteger)presetStepDirectionToId:(NSString*)presetId {
+    if (![presetId isKindOfClass:[NSString class]]) return 0;
+    NSArray<NSString*>* ids = [self shownPresetIds];
+    NSInteger count = (NSInteger)ids.count;
+    if (count == 0) return 0;
+    NSUInteger target = [ids indexOfObject:presetId];
+    if (target == NSNotFound) return 0;
+    NSString* currentId = _currentPrompt[@"id"];
+    NSUInteger current = currentId ? [ids indexOfObject:currentId] : NSNotFound;
+    if (current == NSNotFound) {
+        if ((NSInteger)target == 0) return 1;
+        if ((NSInteger)target == count - 1) return -1;
+        return 0;
+    }
+    NSInteger cur = (NSInteger)current;
+    NSInteger dst = (NSInteger)target;
+    if (dst == cur + 1) return 1;
+    if (dst == cur - 1) return -1;
+    if (dst == (cur + 1) % count) return 1;
+    if (dst == (cur - 1 + count) % count) return -1;
+    return 0;
 }
 
 /// What the UI lists for each preset; IDs without a readable preset are skipped.

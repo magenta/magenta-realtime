@@ -50,8 +50,9 @@ If the plugin doesn't appear in your DAW, the macOS registration database may be
 * **Timing:**
   * **Live playing through the DAW:** calibrate as in the app, or tune **Offset** by ear. A calibration needs the plugin's output to reach its input, e.g. speakers and a mic on a monitored track.
   * **Pre-recorded tracks:** set **Offset** to 112 ms or more (up to 240 ms). The plugin then reports its latency, and your DAW's delay compensation keeps the output in time with the other tracks.
-* **Sample rate and buffer size:** any sample rate works; the plugin converts to and from the model's 48 kHz. Use a buffer size of 1024 samples or less. Larger buffers need a larger virtual capacity (Developer Drawer, ⌘⇧D).
-* **Saving with your project:** the model, prompt (presets and text prompts), preset tab, Mirror and settings are saved with your DAW project. Audio-file prompts are not; load them again after reopening a project.
+* **Bypass:** bypassing the plugin passes the track's dry audio straight through while keeping the model listening in the background so it picks up in context when un-bypassed. Note that the model still uses GPU while bypassed, and at Offset > 112 ms the dry pass-through is undelayed relative to the DAW's delay compensation.
+* **Sample rate and buffer size:** any sample rate works; the plugin converts to and from the model's 48 kHz. Use a buffer size of 1024 samples or less. Larger buffers need a larger virtual capacity (Developer Drawer, ⌘⇧D), which is saved with your project.
+* **Saving with your project:** the model, prompt (presets and text prompts), preset tab, Mirror, virtual capacity and settings are saved with your DAW project. Audio-file prompts are not; load them again after reopening a project.
 * **Recording and bouncing:** record or bounce the output with your DAW, in real time; the app's Save Audio button is hidden. Offline (faster than real time) bounces aren't supported.
 
 ---

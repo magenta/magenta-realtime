@@ -20,13 +20,13 @@ As with the app, the plugin loads the UI from the Vite dev server on port 62422 
 
 ## How it reuses the app
 
-The plugin is the app, built for a DAW. It builds in the app's `HelloA2aController`, `HelloA2aProcessor`, `HelloA2aCalibration`, `HelloA2aExport`, the live style and calibration engines, and the common Objective-C helpers, and bundles the same UI, presets and demo loops. The app has a few hooks for it:
+The plugin is the app, built for a DAW. Both targets link the shared `hello_a2a_core` object library (`HelloA2aController`, `HelloA2aProcessor`, `HelloA2aCalibration`, `HelloA2aExport`, the live style and calibration engines, and the common Objective-C helpers) and bundle the same UI, presets and demo loops via `hello_a2a_resource_copy_commands`. The app has a few hooks for it:
 
 | In the app | For the plugin |
 | --- | --- |
-| `HelloA2aParams.h` | The controls' ranges, labels, units and percentage display (`kA2aParamSpecs`), the labels of the buttons (`kA2aControlLabels`), and how Mirror and the Style knobs show Coarse and Fine Style. The controller gives them to the UI (`paramSpecs`, and `controlLabels` before it loads), and the AU parameters take theirs from the same tables |
-| `HelloA2aController.h`, *For hosts* | What the plugin follows (`paramsState`, `isPlaying`, `isLoading`, `isCalibrating`, `mirrorGuided`, `modelName`, `currentPrompt`, `roles`, `presetGroup`, …), `presetIdSteppedBy:`, `applyParam:value:persist:` for restoring a project, `selectStartModel`, and `directMidiEnabled` |
-| `HelloA2aAudioIO.h` | `requiresMicPermission`, which calibration checks |
+| `HelloA2aParams.h` | The controls' ranges, labels, units and percentage display (`kA2aParamSpecs`), the labels of the buttons (`kA2aControlLabels`), and how Mirror and the Style knobs show Coarse and Fine Style. The controller gives them to the UI (`paramSpecs`, and `controlLabels` before it loads), and the AU parameters take theirs from the same tables (verified at compile time with `static_assert`s) |
+| `HelloA2aController.h`, *For hosts* | What the plugin follows (`paramsState`, `isPlaying`, `isLoading`, `isCalibrating`, `mirrorGuided`, `modelName`, `currentPrompt`, `roles`, `presetGroupKey`, `virtualCapacity`, …), typed mutators for restoring a project (`applyParam:value:persist:`, `selectModel:persist:`, `selectPresetWithId:`, `setTextPrompt:`, `clearPrompt`, `selectPresetGroupByKey:`, `setMirror:`, `setCoarseStyle:fineStyle:`, `setVirtualCapacity:restart:`), `presetStepDirectionToId:`, `selectStartModel`, `directMidiEnabled`, and `recordExportEnabled` |
+| `HelloA2aAudioIO.h` | `@protocol HelloA2aAudioIO` (injected into `HelloA2aController` and enforced with `-Werror=protocol`), including `requiresMicPermission`, plus shared channel-selection, peak-metering and output-gain helpers (`hello_a2a::audio`) |
 | `MagentaWebHostController.h` | `tickWhileHidden`, so the controller keeps ticking with the plugin's window closed; `initialUIState`, which gives the UI the buttons' labels before its first render, as when they were the UI's own |
 | `ui/src/ipc.ts` | `isAUv3` (`window.__HOST_MODE__`), which leaves out the controls the DAW handles |
 
@@ -34,7 +34,7 @@ The plugin's own files:
 
 | File | Role |
 | --- | --- |
-| `HelloA2aHostAudioIO.mm` | Implements `HelloA2aAudioIO.h` in place of the app's `HelloA2aAudioIO.mm`. Instead of AVAudioEngine and devices, `HelloA2aHostAudio` moves the host's audio in and out of the processor's rings in the AU's render block. It resamples to and from 48 kHz, selects the input channels, meters, and runs the calibration hooks. The controller sees one "Track" input and output. |
+| `HelloA2aHostAudioIO.mm` | Conforms to `@protocol HelloA2aAudioIO` (`HelloA2aHostAudioIO`) over `HelloA2aHostAudio`, which moves the host's audio in and out of the processor's rings in the AU's render block. It resamples to and from 48 kHz, shares the app's channel-selection, metering and output-gain helpers, and runs the calibration hooks. The controller sees one "Track" input and output. |
 | `HelloA2aAUController.mm` | A `HelloA2aController` subclass with one section per change below. |
 | `HelloA2aAUParameters.mm` | The app's MIDI-mappable controls as AU parameters. |
 | `HelloA2aAudioUnit.mm` | The `AUAudioUnit` (busses, pulling input, bypass, latency, `fullState`) and the `AUViewController` that shows the controller's view. ⌘⇧D opens the Developer Drawer, which the app has in its View menu. |
@@ -47,9 +47,9 @@ The plugin's own files:
 | The track's audio in place of audio devices | The DAW owns audio | `HelloA2aHostAudioIO.mm` |
 | Keeps ticking with its window closed; loads the start model when the host first plays | A plugin's UI may stay closed | Controller: *runs with its window closed* |
 | The host's play and stop work Play; reports latency for delay compensation | The DAW's transport and timeline | Controller: *follows the host* |
-| Saves the model, prompt (preset or text), preset group, params and Mirror with the project, and restores them without changing the plugin's own settings. Mirror comes back once the model has loaded, as which params it sets depends on the model; a prompt or Mirror set while it loads wins | A plugin comes back with its project | Controller: *saves with the project*; `fullState` |
+| Saves the model, prompt (preset or text), preset group (by stable key), playout cushion (`virtualCapacity`), params and Mirror with the project, and restores them without changing the plugin's own settings. Mirror comes back once the model has loaded, as which params it sets depends on the model; a prompt or Mirror set while it loads wins | A plugin comes back with its project | Controller: *saves with the project*; `fullState` |
 | Leaves out Save audio, MIDI map, and the input and output devices and input channel (below the display and in Direct Input Calibration); takes the track's channels as they come | The DAW records, maps MIDI and routes the track's audio | The UI, where `isAUv3`; controller: *follows the host* |
-| Doesn't listen to MIDI sources itself | The DAW maps MIDI to the parameters | Controller: *MIDI comes from the DAW* |
+| Doesn't listen to MIDI sources or buffer export audio in RAM | The DAW maps MIDI to the parameters and records the track itself | Controller: *DAW owns MIDI and recording* |
 | Every MIDI-mappable control is an AU parameter: knobs over the app's ranges, and Mirror and Coarse and Fine Style as their knobs show them. Presets are Next and Previous preset, through the group the UI shows. Play and the roles follow the app's state; pressing Reset in the UI, or selecting the preset Next or Previous preset would, shows on its parameter | The DAW maps MIDI and automation to parameters | `HelloA2aAUParameters.mm`; the controller's `uiMessageHandler` |
 | Keeps WebKit painting | The plugin's remote view looks occluded to WebKit | Controller: *the UI, for a DAW* |
 

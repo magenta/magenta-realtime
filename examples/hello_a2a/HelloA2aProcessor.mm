@@ -1389,7 +1389,7 @@ void HelloA2aProcessor::run_inference() {
         }
         // Decided here, not at append time: priming ends as soon as this
         // step's output reaches the ring, before the step records.
-        const bool record_export = !priming_.load();
+        const bool record_export = config_.record_export && !priming_.load();
 
         // Process audio input (File or Microphone)
         bool encoded_audio = false;
@@ -1638,7 +1638,7 @@ void HelloA2aProcessor::run_inference() {
                 encoded_audio = true;
                 
                 // Collect tokens for export log
-                {
+                if (config_.record_export) {
                     std::lock_guard<std::mutex> lock(export_mutex_);
                     all_encoded_tokens_.insert(all_encoded_tokens_.end(), delayed_tokens.begin(), delayed_tokens.begin() + 8);
                 }
@@ -1712,7 +1712,7 @@ void HelloA2aProcessor::run_inference() {
             mx::eval(to_eval);
 
             // Deferred logging of audio tokens
-            if (!use_token_loopback && has_input) {
+            if (config_.record_export && !use_token_loopback && has_input) {
                 const int32_t* token_ptr = deferred_audio_tokens.data<int32_t>();
                 std::lock_guard<std::mutex> lock(export_mutex_);
                 all_encoded_tokens_.insert(all_encoded_tokens_.end(), token_ptr, token_ptr + 8);

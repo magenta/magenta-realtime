@@ -1,14 +1,9 @@
-#import "HelloA2aAudioIO.h"
 #include "HelloA2aHostAudio.h"
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
-#include <mutex>
-#include <thread>
 #include <time.h>  // clock_gettime_nsec_np
-#include <unordered_map>
 
 using hello_a2a::HelloA2aProcessor;
 
@@ -20,12 +15,6 @@ constexpr double kProcessorRate = 48000.0;
 // AudioConverterFillComplexBuffer hands back what it converted and keeps its
 // state for the next buffer instead of treating the stream as ended.
 constexpr OSStatus kInputUsedUp = 'used';
-
-// The longest an offline render waits for the model to produce a buffer.
-constexpr auto kOfflineWait = std::chrono::seconds(2);
-
-std::mutex gRegistryMutex;
-std::unordered_map<HelloA2aProcessor*, HelloA2aHostAudio*> gRegistry;
 
 AudioStreamBasicDescription stereoFloat(double rate) {
     AudioStreamBasicDescription format = {};
@@ -47,39 +36,14 @@ void setStereoList(std::vector<uint8_t>& storage, float* left, float* right, UIn
     list->mBuffers[1] = {1, static_cast<UInt32>(frames * sizeof(float)), right};
 }
 
-float peakOf(const float* samples, UInt32 frames) {
-    float peak = 0.0f;
-    for (UInt32 i = 0; i < frames; ++i) peak = std::max(peak, std::fabs(samples[i]));
-    return peak;
-}
-
-void raiseTo(std::atomic<float>& peak, float value) {
-    float current = peak.load(std::memory_order_relaxed);
-    while (value > current &&
-           !peak.compare_exchange_weak(current, value, std::memory_order_relaxed)) {
-    }
-}
-
 }  // namespace
 
 // ─── HelloA2aHostAudio ───────────────────────────────────────────────────────
 
-HelloA2aHostAudio::HelloA2aHostAudio(HelloA2aProcessor* processor) : processor_(processor) {
-    std::lock_guard<std::mutex> lock(gRegistryMutex);
-    gRegistry[processor] = this;
-}
+HelloA2aHostAudio::HelloA2aHostAudio(HelloA2aProcessor* processor) : processor_(processor) {}
 
 HelloA2aHostAudio::~HelloA2aHostAudio() {
     deallocate();
-    std::lock_guard<std::mutex> lock(gRegistryMutex);
-    auto it = gRegistry.find(processor_);
-    if (it != gRegistry.end() && it->second == this) gRegistry.erase(it);
-}
-
-HelloA2aHostAudio* HelloA2aHostAudio::forProcessor(HelloA2aProcessor* processor) {
-    std::lock_guard<std::mutex> lock(gRegistryMutex);
-    auto it = gRegistry.find(processor);
-    return it != gRegistry.end() ? it->second : nullptr;
 }
 
 bool HelloA2aHostAudio::allocate(double rate, int in_channels, int out_channels, int max_frames) {
@@ -133,30 +97,21 @@ void HelloA2aHostAudio::deallocate() {
     max_frames_ = 0;
 }
 
-bool HelloA2aHostAudio::render(const AudioBufferList* input, AudioBufferList* output, UInt32 frames, bool offline) {
+bool HelloA2aHostAudio::render(const AudioBufferList* input, AudioBufferList* output, UInt32 frames) {
     frames = std::min(frames, max_frames_);
     // Callback execution time, which the calibration needs for both its
     // playback and capture hooks (see CalibrationEngine::render_playback).
     now_ns_ = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    offline_ = offline;
     buffer_frames.store(static_cast<int>(frames), std::memory_order_relaxed);
 
     if (input && input->mNumberBuffers > 0) {
-        // Channel selection as HelloA2aAudioIO's sink block does it: 0 is
-        // stereo 1+2, negative the stereo pair from -mode, positive a mono
-        // channel (1-based). A selection past the bus falls back to channel 1.
         const int total = static_cast<int>(input->mNumberBuffers);
-        int mode = processor_->input_channel_mode().load();
-        if (mode == 0) mode = -1;
-        int ch_l = mode < 0 ? -mode - 1 : mode - 1;
-        int ch_r = mode < 0 ? ch_l + 1 : ch_l;
-        if (ch_l >= total) ch_l = 0;
-        if (ch_r >= total) ch_r = ch_l;
+        auto [ch_l, ch_r] = hello_a2a::audio::selectInputChannels(processor_->input_channel_mode().load(), total);
         const float* in_l = static_cast<const float*>(input->mBuffers[ch_l].mData);
         const float* in_r = static_cast<const float*>(input->mBuffers[ch_r].mData);
         if (in_l && in_r) {
-            raiseTo(input_peak_l, peakOf(in_l, frames));
-            raiseTo(input_peak_r, peakOf(in_r, frames));
+            hello_a2a::audio::raisePeak(input_peak_l, hello_a2a::audio::bufferPeak(in_l, frames));
+            hello_a2a::audio::raisePeak(input_peak_r, hello_a2a::audio::bufferPeak(in_r, frames));
             const bool calibrating = processor_->calibration_engine().is_active();
             if (input_feeding.load(std::memory_order_relaxed) || calibrating) {
                 write_input(in_l, in_r, frames, calibrating);
@@ -177,6 +132,9 @@ bool HelloA2aHostAudio::render(const AudioBufferList* input, AudioBufferList* ou
     float* dst_l = out_r ? out_l : host_l_.data();
     float* dst_r = out_r ? out_r : host_r_.data();
     if (out_converter_) {
+        if (reset_output_converter.exchange(false, std::memory_order_relaxed)) {
+            AudioConverterReset(out_converter_);
+        }
         setStereoList(out_list_, dst_l, dst_r, frames);
         UInt32 produced = frames;
         if (AudioConverterFillComplexBuffer(out_converter_, supply_output, this, &produced,
@@ -226,27 +184,9 @@ void HelloA2aHostAudio::fill_output(float* out_l, float* out_r, UInt32 frames) {
     auto& calibration = processor_->calibration_engine();
     if (calibration.is_active() && calibration.render_playback(out_l, out_r, frames, now_ns_)) return;
 
-    if (offline_ && processor_->is_running() && !processor_->paused().load()) {
-        // R is written after L, so frames in R are in both.
-        auto deadline = std::chrono::steady_clock::now() + kOfflineWait;
-        while (processor_->ring_R().available() < frames && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-    }
     processor_->ring_L().read(out_l, frames);
     processor_->ring_R().read(out_r, frames);
-
-    // Volume and output gain as HelloA2aAudioIO's source node applies them:
-    // with an input file, the left channel is the file and skips the gain.
-    float volume = processor_->volume().load();
-    float model_volume = volume * std::pow(10.0f, processor_->output_gain_db().load() / 20.0f);
-    float left_volume = processor_->file_output().load() ? volume : model_volume;
-    if (left_volume != 1.0f) {
-        for (UInt32 i = 0; i < frames; ++i) out_l[i] *= left_volume;
-    }
-    if (model_volume != 1.0f) {
-        for (UInt32 i = 0; i < frames; ++i) out_r[i] *= model_volume;
-    }
+    hello_a2a::audio::applyOutputGain(*processor_, out_l, out_r, frames);
 }
 
 OSStatus HelloA2aHostAudio::supply_input(AudioConverterRef, UInt32* packets, AudioBufferList* data,
@@ -281,24 +221,27 @@ OSStatus HelloA2aHostAudio::supply_output(AudioConverterRef, UInt32* packets, Au
     return noErr;
 }
 
-// ─── HelloA2aAudioIO ─────────────────────────────────────────────────────────
-//
-// Stands in for HelloA2aAudioIO.mm in the plugin: the same interface over
-// HelloA2aHostAudio, with the host's track as the only input and output.
+// ─── HelloA2aHostAudioIO ─────────────────────────────────────────────────────
 
 static const AudioDeviceID kTrackInput = 1;
 static const AudioDeviceID kTrackOutput = 2;
 static NSString* const kTrackName = @"Track";
 
-@implementation HelloA2aAudioIO {
+@implementation HelloA2aHostAudioIO {
     HelloA2aHostAudio* _host;
     BOOL _isSetUp;
 }
 
-- (instancetype)initWithProcessor:(HelloA2aProcessor*)processor {
+@synthesize preferredInputUID = _preferredInputUID;
+@synthesize preferredOutputUID = _preferredOutputUID;
+@synthesize devicesChangedHandler = _devicesChangedHandler;
+@synthesize inLatencyMs = _inLatencyMs;
+@synthesize outLatencyMs = _outLatencyMs;
+
+- (instancetype)initWithHostAudio:(HelloA2aHostAudio*)hostAudio {
     if (self = [super init]) {
-        _host = HelloA2aHostAudio::forProcessor(processor);
-        NSAssert(_host, @"Make the processor's HelloA2aHostAudio before its controller.");
+        NSAssert(hostAudio, @"HelloA2aHostAudioIO requires a HelloA2aHostAudio instance.");
+        _host = hostAudio;
     }
     return self;
 }
@@ -322,6 +265,7 @@ static NSString* const kTrackName = @"Track";
     _host->output_running.store(false);
     _host->input_feeding.store(false);
     _host->reset_input_converter.store(true);
+    _host->reset_output_converter.store(true);
     _host->input_peak_l.store(0.0f);
     _host->input_peak_r.store(0.0f);
 }
@@ -357,6 +301,7 @@ static NSString* const kTrackName = @"Track";
 
 - (void)resetInputConverter {
     _host->reset_input_converter.store(true);
+    _host->reset_output_converter.store(true);
 }
 
 - (BOOL)takeInputPeakLeft:(float*)left right:(float*)right {

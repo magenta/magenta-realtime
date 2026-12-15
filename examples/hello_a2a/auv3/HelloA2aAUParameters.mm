@@ -1,10 +1,14 @@
 #import "HelloA2aAUParameters.h"
 #import "HelloA2aController.h"
 #import "HelloA2aParams.h"
+#include "HelloA2aProcessor.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <string_view>
+
+using hello_a2a::HelloA2aProcessor;
 
 namespace {
 
@@ -118,6 +122,56 @@ constexpr Parameter kParameters[] = {
 constexpr int kCount = sizeof(kParameters) / sizeof(kParameters[0]);
 static_assert(kCount <= HelloA2aAUParameterQueue::kMaxSlots, "One queue slot per parameter");
 
+constexpr bool allParametersNamed() {
+    for (const Parameter& p : kParameters) {
+        if (!p.name || p.name[0] == '\0') return false;
+    }
+    return true;
+}
+
+constexpr bool allAddressesUnique() {
+    for (int i = 0; i < kCount; ++i) {
+        for (int j = i + 1; j < kCount; ++j) {
+            if (kParameters[i].address == kParameters[j].address) return false;
+        }
+    }
+    return true;
+}
+
+constexpr bool allLabeledParamSpecsExposed() {
+    for (const A2aParamSpec& spec : kA2aParamSpecs) {
+        if (!spec.label || spec.label[0] == '\0') continue;
+        bool found = false;
+        for (const Parameter& p : kParameters) {
+            if (p.address == static_cast<AUParameterAddress>(spec.index)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
+constexpr bool allControlLabelsExposed() {
+    for (const A2aControlLabel& control : kA2aControlLabels) {
+        bool found = false;
+        for (const Parameter& p : kParameters) {
+            if (std::string_view(p.name) == control.label) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
+static_assert(allParametersNamed(), "Every AU parameter must have a non-empty label in HelloA2aParams.h");
+static_assert(allAddressesUnique(), "Every AU parameter must have a unique address");
+static_assert(allLabeledParamSpecsExposed(), "Every labeled param in kA2aParamSpecs must be exposed in kParameters");
+static_assert(allControlLabelsExposed(), "Every control in kA2aControlLabels must be exposed in kParameters");
+
 /// How long a press in the plugin's UI holds its parameter on, so the DAW
 /// sees it.
 constexpr NSTimeInterval kPulseSeconds = 0.15;
@@ -143,6 +197,31 @@ int slotForAddress(AUParameterAddress address) {
 /// Its control's label; for a role button, as the role it toggles.
 NSString* nameOf(const Parameter& p) {
     return p.kind == Kind::Role ? [NSString stringWithFormat:@"%s role", p.name] : @(p.name);
+}
+
+/// Parameters whose values change as a side effect of changing `p` (Mirror and
+/// Style knobs are coupled; toggling a role can toggle Auto and vice versa).
+NSArray<NSNumber*>* dependentAddressesFor(const Parameter& p) {
+    switch (p.kind) {
+        case Kind::Mirror:
+            return @[@(A2aParamCoarseStyle), @(A2aParamFineStyle)];
+        case Kind::Style:
+            return @[
+                @(A2aParamLiveInputStyle),
+                @(p.address == A2aParamCoarseStyle ? A2aParamFineStyle : A2aParamCoarseStyle),
+            ];
+        case Kind::Role: {
+            NSMutableArray<NSNumber*>* deps = [NSMutableArray array];
+            for (const Parameter& other : kParameters) {
+                if (other.kind == Kind::Role && other.address != p.address) {
+                    [deps addObject:@(other.address)];
+                }
+            }
+            return deps;
+        }
+        default:
+            return nil;
+    }
 }
 
 /// Within the knob's range, snapped to its step, as the app's ccToKnob snaps.
@@ -182,6 +261,58 @@ AUValue valueForString(const Parameter& p, NSString* string) {
     double value = trimmed.doubleValue;
     if (p.percent && [trimmed hasSuffix:@"%"]) value = p.min + value / 100.0 * (p.max - p.min);
     return static_cast<AUValue>(knobValue(value, p));
+}
+
+/// Decodes `HelloA2aProcessor::target_role()` into a 3-bit role mask
+/// (bit 0 = bass, bit 1 = drums, bit 2 = other; 0 = Auto).
+int roleMaskForTargetRole(int targetRole) {
+    static constexpr int kTargetRoleForMask[8] = {-1, 0, 1, 3, 2, 4, 5, 6};
+    for (int mask = 0; mask < 8; ++mask) {
+        if (kTargetRoleForMask[mask] == targetRole) return mask;
+    }
+    return 0;
+}
+
+/// Initial value read directly from `processor` before `HelloA2aController`
+/// exists (off-main-thread AU instantiation), matching the app's defaults.
+double initialValueOf(const Parameter& p, HelloA2aProcessor* processor) {
+    if (!processor) return p.min;
+    switch (p.kind) {
+        case Kind::Knob:
+            switch (static_cast<A2aParamIndex>(p.address)) {
+                case A2aParamTemperature:  return processor->temperature().load();
+                case A2aParamTopK:         return processor->top_k().load();
+                case A2aParamDadAlpha:     return processor->dad_alpha().load();
+                case A2aParamCfgMusicCoCa: return processor->cfg_musiccoca().load();
+                case A2aParamCfgAudio:     return processor->cfg_audio().load();
+                case A2aParamCfgRole:      return processor->cfg_role().load();
+                case A2aParamInputGainDb:  return processor->input_gain_db().load();
+                case A2aParamOutputGainDb: return processor->output_gain_db().load();
+                default:                   return p.min;
+            }
+        case Kind::Mirror: {
+            double position = processor->logit_guidance_enabled().load()
+                ? A2aMirrorPosition(processor->coarse_style().load(), processor->fine_style().load())
+                : processor->live_input_style().load();
+            return position * 100.0;
+        }
+        case Kind::Style:
+            return A2aStyleToKnob(p.address == A2aParamCoarseStyle ? processor->coarse_style().load()
+                                                                   : processor->fine_style().load());
+        case Kind::Play:
+        case Kind::Reset:
+        case Kind::PresetStep:
+            return 0.0;
+        case Kind::Role: {
+            int mask = roleMaskForTargetRole(processor->target_role().load());
+            if (strcmp(p.role, "auto") == 0) return mask == 0 ? 1.0 : 0.0;
+            if (strcmp(p.role, "bass") == 0) return (mask & 1) ? 1.0 : 0.0;
+            if (strcmp(p.role, "drums") == 0) return (mask & 2) ? 1.0 : 0.0;
+            if (strcmp(p.role, "other") == 0) return (mask & 4) ? 1.0 : 0.0;
+            return 0.0;
+        }
+    }
+    return p.min;
 }
 
 /// A param's value in the app's `params`, or NaN.
@@ -267,11 +398,43 @@ void HelloA2aAUParameterQueue::push_events(const AURenderEvent* events) {
 void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
     int slot = slotForAddress(address);
     if (slot < 0) return;
-    AUValue previous = values_[slot].exchange(value, std::memory_order_relaxed);
-    uint32_t bit = 1u << slot;
-    // A press shorter than a tick still counts.
-    if ((value > 0.5f) != (previous > 0.5f)) (value > 0.5f ? ons_ : offs_).fetch_or(bit, std::memory_order_release);
-    pending_.fetch_or(bit, std::memory_order_release);
+    uint64_t old = states_[slot].load(std::memory_order_relaxed);
+    for (;;) {
+        AUValue previous = unpack_value(old);
+        uint64_t flags = (old & kFlags) | kPending;
+        // A press shorter than a tick still counts.
+        if ((value > 0.5f) != (previous > 0.5f)) {
+            flags |= (value > 0.5f ? kSawOn : kSawOff);
+        }
+        uint64_t next = pack(value, flags);
+        if (states_[slot].compare_exchange_weak(old, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            return;
+        }
+    }
+}
+
+HelloA2aAUParameterQueue::Snapshot HelloA2aAUParameterQueue::take(int slot) {
+    uint64_t old = states_[slot].load(std::memory_order_relaxed);
+    for (;;) {
+        if ((old & kFlags) == 0) {
+            return {unpack_value(old), false, false, false};
+        }
+        uint64_t next = old & ~kFlags;
+        if (states_[slot].compare_exchange_weak(old, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            return {unpack_value(old), (old & kPending) != 0, (old & kSawOn) != 0, (old & kSawOff) != 0};
+        }
+    }
+}
+
+bool HelloA2aAUParameterQueue::show(int slot, AUValue value) {
+    uint64_t old = states_[slot].load(std::memory_order_relaxed);
+    for (;;) {
+        if (old & kPending) return false;
+        uint64_t next = pack(value, 0);
+        if (states_[slot].compare_exchange_weak(old, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            return true;
+        }
+    }
 }
 
 @implementation HelloA2aAUParameters {
@@ -289,12 +452,13 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
     double _applied[HelloA2aAUParameterQueue::kMaxSlots];
 }
 
-- (instancetype)init {
+- (instancetype)initWithProcessor:(HelloA2aProcessor*)processor {
     if (self = [super init]) {
         std::fill(std::begin(_appValues), std::end(_appValues), NAN);
         std::fill(std::begin(_applied), std::end(_applied), NAN);
         NSMutableArray* parameters = [NSMutableArray array];
         for (const Parameter& p : kParameters) {
+            int slot = static_cast<int>(parameters.count);
             BOOL dial = isDial(p);
             AudioUnitParameterOptions flags = kAudioUnitParameterFlag_IsReadable | kAudioUnitParameterFlag_IsWritable;
             AUParameter* parameter =
@@ -307,10 +471,12 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
                                                       unitName:nil
                                                          flags:dial ? flags | kAudioUnitParameterFlag_ValuesHaveStrings : flags
                                                   valueStrings:nil
-                                           dependentParameters:nil];
-            // In range until the controller's values show.
-            parameter.value = static_cast<AUValue>(p.min);
-            _queue.show(static_cast<int>(parameters.count), static_cast<AUValue>(p.min));
+                                           dependentParameters:dependentAddressesFor(p)];
+            double initial = std::clamp(initialValueOf(p, processor), p.min, p.max);
+            AUValue initialAU = static_cast<AUValue>(initial);
+            parameter.value = initialAU;
+            _queue.init_value(slot, initialAU);
+            if (!isTrigger(p)) _appValues[slot] = initial;
             [parameters addObject:parameter];
         }
         _parameters = parameters;
@@ -345,38 +511,50 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
     return &_queue;
 }
 
-- (void)syncWithController:(HelloA2aController*)controller {
-    uint32_t ons = _queue.take_ons();
-    uint32_t offs = _queue.take_offs();
-    uint32_t set = _queue.take();
+- (void)syncWithController:(HelloA2aController*)controller
+                    params:(NSDictionary<NSString*, NSNumber*>*)params {
     // What the plugin applied last tick, which the app has taken since.
     double appliedBefore[HelloA2aAUParameterQueue::kMaxSlots];
     std::copy(std::begin(_applied), std::end(_applied), appliedBefore);
     std::fill(std::begin(_applied), std::end(_applied), NAN);
-    NSDictionary* params = [controller paramsState];
+
+    uint32_t set = 0;
+    BOOL appliedAny = NO;
     for (int slot = 0; slot < kCount; ++slot) {
-        uint32_t bit = 1u << slot;
+        HelloA2aAUParameterQueue::Snapshot snap = _queue.take(slot);
+        if (!snap.pending) continue;
+        set |= (1u << slot);
+        _pulseEnds[slot] = 0;  // The host's value stands.
         const Parameter& p = kParameters[slot];
-        if (set & bit) _pulseEnds[slot] = 0;  // The host's value stands.
         if (isTrigger(p)) {
-            if (ons & bit) [self pressSlot:slot controller:controller];
-        } else if (isDial(p) ? (set & bit) : ((ons | offs) & bit)) {
-            [self applySlot:slot controller:controller params:params];
+            if (snap.turned_on) {
+                [self pressSlot:slot controller:controller];
+                appliedAny = YES;
+            }
+        } else if (isDial(p) || snap.turned_on || snap.turned_off) {
+            if ([self applySlot:slot value:snap.value controller:controller params:params]) {
+                appliedAny = YES;
+            }
         }
     }
     [self endPulsesAt:NSProcessInfo.processInfo.systemUptime];
-    [self showStateOfController:controller skipping:set appliedBefore:appliedBefore];
+    NSDictionary<NSString*, NSNumber*>* currentParams = appliedAny ? [controller paramsState] : params;
+    [self showStateOfController:controller params:currentParams skipping:set appliedBefore:appliedBefore];
 }
 
 /// Sets a dial to the host's value, or turns Play or a role on or off, unless
 /// the app has it so already.
-- (void)applySlot:(int)slot controller:(HelloA2aController*)controller params:(NSDictionary*)params {
+- (BOOL)applySlot:(int)slot
+            value:(AUValue)rawValue
+       controller:(HelloA2aController*)controller
+           params:(NSDictionary*)params {
     const Parameter& p = kParameters[slot];
-    double value = isDial(p) ? knobValue(_queue.value(slot), p) : (_queue.value(slot) > 0.5f ? 1.0 : 0.0);
-    if (sameValue(appValueOf(p, controller, params), value, p)) return;
+    double value = isDial(p) ? knobValue(rawValue, p) : (rawValue > 0.5f ? 1.0 : 0.0);
+    if (sameValue(appValueOf(p, controller, params), value, p)) return NO;
     _applied[slot] = value;
     NSDictionary* message = messageFor(p, value);
     [controller handleScriptMessage:message[@"type"] body:message];
+    return YES;
 }
 
 - (void)pressSlot:(int)slot controller:(HelloA2aController*)controller {
@@ -390,9 +568,9 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
 /// value the plugin sets for a manual override, so the plugin never sets one
 /// back over the host's.
 - (void)showStateOfController:(HelloA2aController*)controller
+                       params:(NSDictionary*)params
                      skipping:(uint32_t)set
                 appliedBefore:(const double*)appliedBefore {
-    NSDictionary* params = [controller paramsState];
     for (int slot = 0; slot < kCount; ++slot) {
         const Parameter& p = kParameters[slot];
         // Triggers have no value in the app. A slot the host just set is
@@ -402,9 +580,13 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
         if (std::isnan(current)) continue;
         double value = std::clamp(current, p.min, p.max);
         if (sameValue(value, _appValues[slot], p)) continue;
-        _appValues[slot] = value;
-        if (sameValue(value, appliedBefore[slot], p) || sameValue(value, _parameters[slot].value, p)) continue;
-        [self show:static_cast<AUValue>(value) inSlot:slot];
+        if (sameValue(value, appliedBefore[slot], p) || sameValue(value, _parameters[slot].value, p)) {
+            _appValues[slot] = value;
+            continue;
+        }
+        if ([self show:static_cast<AUValue>(value) inSlot:slot]) {
+            _appValues[slot] = value;
+        }
     }
 }
 
@@ -412,8 +594,9 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
     int slot = [self slotPressedBy:message controller:controller];
     if (slot < 0) return;
     // On, and back off a moment later: one press, as the DAW sees it.
-    [self show:1.0f inSlot:slot];
-    _pulseEnds[slot] = NSProcessInfo.processInfo.systemUptime + kPulseSeconds;
+    if ([self show:1.0f inSlot:slot]) {
+        _pulseEnds[slot] = NSProcessInfo.processInfo.systemUptime + kPulseSeconds;
+    }
 }
 
 /// Turns presses shown from the plugin's UI back off.
@@ -426,28 +609,27 @@ void HelloA2aAUParameterQueue::push(AUParameterAddress address, AUValue value) {
 }
 
 /// Reset for the UI's Reset, and Next or Previous preset for selecting the
-/// preset that one would. Play and the roles show the app's state instead.
+/// preset just below or above the selected one. Play and the roles show the
+/// app's state instead.
 - (int)slotPressedBy:(NSDictionary*)message controller:(HelloA2aController*)controller {
     NSString* type = message[@"type"];
-    id presetId = message[@"id"];
-    for (int slot = 0; slot < kCount; ++slot) {
-        const Parameter& p = kParameters[slot];
-        if (p.kind == Kind::Reset && [type isEqual:@"resetModel"]) return slot;
-        if (p.kind == Kind::PresetStep && [type isEqual:@"selectPreset"] &&
-            [presetId isEqual:[controller presetIdSteppedBy:p.delta]]) {
-            return slot;
-        }
+    if ([type isEqual:@"resetModel"]) return slotForAddress(kResetAddress);
+    if ([type isEqual:@"selectPreset"]) {
+        NSInteger direction = [controller presetStepDirectionToId:message[@"id"]];
+        if (direction > 0) return slotForAddress(kNextPresetAddress);
+        if (direction < 0) return slotForAddress(kPreviousPresetAddress);
     }
     return -1;
 }
 
 /// Sets a value for the host to see, which the plugin doesn't then apply as
-/// the host's.
-- (void)show:(AUValue)value inSlot:(int)slot {
-    _queue.show(slot, value);
+/// the host's. Returns NO if the host concurrently pushed a pending value.
+- (BOOL)show:(AUValue)value inSlot:(int)slot {
+    if (!_queue.show(slot, value)) return NO;
     _showing = YES;
     [_parameters[slot] setValue:value originator:nil];
     _showing = NO;
+    return YES;
 }
 
 @end

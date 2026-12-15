@@ -9,13 +9,13 @@
 
 @implementation HelloA2aCalibration {
     hello_a2a::HelloA2aProcessor* _processor;
-    HelloA2aAudioIO* _audioIO;
+    id<HelloA2aAudioIO> _audioIO;
     std::atomic<bool> _isCalibrating;
     float _manualStartOffset;
 }
 
 - (instancetype)initWithProcessor:(hello_a2a::HelloA2aProcessor*)processor
-                          audioIO:(HelloA2aAudioIO*)audioIO {
+                          audioIO:(id<HelloA2aAudioIO>)audioIO {
     if (self = [super init]) {
         _processor = processor;
         _audioIO = audioIO;

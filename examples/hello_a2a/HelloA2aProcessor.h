@@ -151,6 +151,9 @@ public:
         bool distilled = false;
         bool dad_alpha = false;
         bool role_conditioning = false;
+        // Record audio and tokens for Save Audio export (up to 30 min in RAM).
+        // Disabled by the AUv3 plugin, where the DAW records the track itself.
+        bool record_export = true;
     };
 
     // Returns empty string on success, or an error message on failure.

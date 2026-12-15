@@ -82,7 +82,7 @@
             [_webView loadRequest:[NSURLRequest requestWithURL:
                 [NSURL URLWithString:[NSString stringWithFormat:@"http://localhost:%d", self.devServerPort]]]];
         } else {
-            NSBundle* bundle = [NSBundle mainBundle];
+            NSBundle* bundle = [NSBundle bundleForClass:[self class]];
             NSString* uiPath = [bundle pathForResource:@"index" ofType:@"html" inDirectory:self.uiDirectoryName];
             if (uiPath) {
                 NSURL* url = [NSURL fileURLWithPath:uiPath];
@@ -123,11 +123,17 @@
 
 - (void)startTicking {
     if (_tickTimer) return;
+    __weak MagentaWebHostController* weakSelf = self;
     _tickTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/25.0
-                                                  target:self
-                                                selector:@selector(tick)
-                                                userInfo:nil
-                                                 repeats:YES];
+                                                 repeats:YES
+                                                   block:^(NSTimer* _Nonnull timer) {
+        MagentaWebHostController* strongSelf = weakSelf;
+        if (strongSelf) {
+            [strongSelf tick];
+        } else {
+            [timer invalidate];
+        }
+    }];
 }
 
 - (void)stopTicking {

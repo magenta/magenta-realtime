@@ -4,6 +4,8 @@
 #include <optional>
 #include <string>
 
+@protocol HelloA2aAudioIO;
+
 /// Settings from the command line (`hello_a2a --help`). Unset fields leave the
 /// app's own values alone.
 struct HelloA2aLaunchOptions {
@@ -30,6 +32,7 @@ struct HelloA2aLaunchOptions {
 @interface HelloA2aController : MagentaWebHostController
 
 - (instancetype)initWithProcessor:(hello_a2a::HelloA2aProcessor*)processor
+                          audioIO:(id<HelloA2aAudioIO>)audioIO
                     launchOptions:(const HelloA2aLaunchOptions&)launchOptions;
 
 /// Stops audio and inference and restores the hardware buffer size.
@@ -40,11 +43,16 @@ struct HelloA2aLaunchOptions {
 
 // ─── For hosts ───────────────────────────────────────────────────────────────
 // The Audio Unit (auv3/) runs this controller inside a DAW. It reads what it
-// follows here, and acts through `handleScriptMessage:` as the UI does.
+// follows here, calls these typed mutators for host-driven state changes, and
+// drives MIDI-mappable actions through `handleScriptMessage:` as the UI does.
 
 /// Whether the controller listens to every MIDI source and forwards it to the
 /// UI for MIDI learn. YES; a subclass whose host maps MIDI returns NO.
 @property (nonatomic, readonly) BOOL directMidiEnabled;
+
+/// Whether the processor records audio and tokens in RAM for Save Audio. YES
+/// in the standalone app; NO in a DAW plugin where the host records the track.
+@property (nonatomic, readonly) BOOL recordExportEnabled;
 
 /// The params as the UI gets them (`params` state), keyed by A2aParamIndex.
 - (NSDictionary<NSString*, NSNumber*>*)paramsState;
@@ -52,6 +60,19 @@ struct HelloA2aLaunchOptions {
 /// Applies a param as the UI's `param` message does. Without `persist`, it
 /// isn't saved as the app's own setting (a project restoring its values).
 - (void)applyParam:(int)index value:(float)value persist:(BOOL)persist;
+
+/// Loads a downloaded model. Without `persist`, leaves the saved last-used
+/// model in NSUserDefaults untouched (a project restoring its model).
+- (void)selectModel:(NSString*)name persist:(BOOL)persist;
+
+- (void)setPlaying:(BOOL)playing;
+- (void)sendDevices;
+- (void)selectPresetWithId:(NSString*)presetId;
+- (void)setTextPrompt:(NSString*)text;
+- (void)clearPrompt;
+- (void)setMirror:(float)position;
+- (void)setCoarseStyle:(float)coarse fineStyle:(float)fine;
+- (void)setVirtualCapacity:(int)virtualCapacity restart:(BOOL)restart;
 
 @property (nonatomic, readonly) BOOL isPlaying;
 @property (nonatomic, readonly) BOOL isLoading;
@@ -75,11 +96,20 @@ struct HelloA2aLaunchOptions {
 /// Whether the input is a file or demo loop, not live audio.
 - (BOOL)isFileInput;
 
-/// The preset group the UI shows (`presetGroup` state).
+/// The preset group the UI shows (`presetGroup` state) and its stable key
+/// (`"user"` or `"factory:<name>"`) for project persistence.
 @property (nonatomic, readonly) NSInteger presetGroup;
+@property (nonatomic, readonly, copy) NSString* presetGroupKey;
+- (void)selectPresetGroup:(NSInteger)index;
+- (void)selectPresetGroupByKey:(NSString*)key;
 
 /// The preset `stepPreset` with `delta` would select, or nil.
 - (NSString*)presetIdSteppedBy:(NSInteger)delta;
+
+/// +1 if selecting `presetId` steps to the next preset in the shown group,
+/// -1 for the previous preset (preferring direct neighbours over wrap-around),
+/// or 0 otherwise.
+- (NSInteger)presetStepDirectionToId:(NSString*)presetId;
 
 /// Loads the command-line model, else the last used (else the first
 /// downloaded), as the app does once its UI loads, unless one is loaded or

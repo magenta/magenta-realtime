@@ -60,6 +60,8 @@ Upon completion, separate, notarized `.zip` files will be output to your `build/
 * `MRT2_Standalone.zip` (Standalone version of AUv3)
 * `MRT2_Jam.zip` (Jam App)
 * `MRT2_Collider.zip` (Collider App)
+* `HelloA2A.zip` (MRT3 - Hello A2A App)
+* `MRT3_HelloA2A_AU.zip` (MRT3 - Hello A2A AUv3 Plugin Host)
 * `MRT2_Max.zip` (Max MSP External)
 * `MRT2_Pd.zip` (Pure Data External)
 * `MRT2_SuperCollider.zip` (SuperCollider UGen)
@@ -80,7 +82,8 @@ uv run cmake --build build --target notarize_mrt2_au          # MRT2 (AU)
 uv run cmake --build build --target notarize_mrt2_standalone  # MRT2
 uv run cmake --build build --target notarize_mrt2_jam         # MRT2 - Jam
 uv run cmake --build build --target notarize_mrt2_collider    # MRT2 - Collider
-uv run cmake --build build --target notarize_mrt3_hello_a2a   # MRT3 - Hello A2A
+uv run cmake --build build --target notarize_mrt3_hello_a2a     # MRT3 - Hello A2A
+uv run cmake --build build --target notarize_mrt3_hello_a2a_au  # MRT3 - Hello A2A (AU)
 ```
 
 *(Note: If you want to pin a specific identity to a single build folder without exporting an environment variable, pass `-DCODESIGN_IDENTITY="..."` to CMake instead.)*

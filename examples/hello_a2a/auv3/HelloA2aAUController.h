@@ -33,8 +33,9 @@ class HelloA2aHostAudio;
 /// Called on the main queue when `hostLatency` changes.
 @property (nonatomic, copy) void (^hostLatencyChanged)(void);
 
-/// Called on the main queue on every tick, plugin window open or closed.
-@property (nonatomic, copy) void (^tickHandler)(void);
+/// Called on the main queue on every tick, plugin window open or closed, with
+/// the controller's `paramsState` snapshot for that tick.
+@property (nonatomic, copy) void (^tickHandler)(NSDictionary<NSString*, NSNumber*>* params);
 
 /// Called on the main queue with each message the plugin's UI sends, before
 /// the app handles it.

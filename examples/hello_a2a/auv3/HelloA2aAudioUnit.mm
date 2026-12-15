@@ -44,7 +44,6 @@ static const NSSize kViewSize = {1200, 750};
     UInt32 _outputChannelCount;
     AUAudioFrameCount _maxFrames;
     std::atomic<bool> _bypassed;
-    std::atomic<bool> _offline;
     std::atomic<double> _latency;
     // Kept for the render block, which calls it through the raw pointer.
     AUHostTransportStateBlock _transportBlock;
@@ -60,9 +59,8 @@ static const NSSize kViewSize = {1200, 750};
     _processor = std::make_shared<HelloA2aProcessor>();
     _host = std::make_shared<HelloA2aHostAudio>(_processor.get());
     _bypassed.store(false);
-    _offline.store(false);
     _latency.store(0.0);
-    _transportBlockPointer.store(nullptr);
+    _transportBlockPointer.store(nullptr, std::memory_order_relaxed);
 
     AVAudioFormat* format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000.0 channels:2];
     _inputBus = [[AUAudioUnitBus alloc] initWithFormat:format error:outError];
@@ -72,7 +70,7 @@ static const NSSize kViewSize = {1200, 750};
     _outputBus.maximumChannelCount = 2;
     _inputBusArray = [[AUAudioUnitBusArray alloc] initWithAudioUnit:self busType:AUAudioUnitBusTypeInput busses:@[_inputBus]];
     _outputBusArray = [[AUAudioUnitBusArray alloc] initWithAudioUnit:self busType:AUAudioUnitBusTypeOutput busses:@[_outputBus]];
-    _parameters = [[HelloA2aAUParameters alloc] init];
+    _parameters = [[HelloA2aAUParameters alloc] initWithProcessor:_processor.get()];
     self.maximumFramesToRender = 4096;
 
     // The controller is AppKit, and hosts may instantiate on any thread.
@@ -105,14 +103,16 @@ static const NSSize kViewSize = {1200, 750};
     _controller.hostLatencyChanged = ^{
         [weakSelf hostLatencyChanged];
     };
-    _controller.tickHandler = ^{
-        [weakSelf controllerDidTick];
+    _controller.tickHandler = ^(NSDictionary<NSString*, NSNumber*>* params) {
+        [weakSelf controllerDidTickWithParams:params];
     };
     _controller.uiMessageHandler = ^(NSDictionary* message) {
         [weakSelf uiSentMessage:message];
     };
-    // The app's values, rather than each range's minimum, from the start.
-    [_parameters syncWithController:_controller];
+    _latency.store(_controller.hostLatency);
+    _copiedProjectState = _controller.projectState;
+    self.projectState = _copiedProjectState;
+    [_parameters syncWithController:_controller params:[_controller paramsState]];
     return _controller;
 }
 
@@ -120,9 +120,9 @@ static const NSSize kViewSize = {1200, 750};
     [_parameters showUIMessage:message ofController:_controller];
 }
 
-- (void)controllerDidTick {
+- (void)controllerDidTickWithParams:(NSDictionary<NSString*, NSNumber*>*)params {
     [self cacheTransportBlock];
-    [_parameters syncWithController:_controller];
+    [_parameters syncWithController:_controller params:params];
     // The controller makes a new state object for each change.
     NSDictionary* state = _controller.projectState;
     if (state != _copiedProjectState) {
@@ -140,11 +140,11 @@ static const NSSize kViewSize = {1200, 750};
 /// Hosts may set the transport block after allocating, so this is retried on
 /// every tick until there is one. Main thread.
 - (void)cacheTransportBlock {
-    if (_transportBlockPointer.load()) return;
+    if (_transportBlockPointer.load(std::memory_order_relaxed)) return;
     AUHostTransportStateBlock block = self.transportStateBlock;
     if (!block) return;
     _transportBlock = block;
-    _transportBlockPointer.store((__bridge void*)block);
+    _transportBlockPointer.store((__bridge void*)block, std::memory_order_release);
 }
 
 // ─── Properties ──────────────────────────────────────────────────────────────
@@ -180,11 +180,6 @@ static const NSSize kViewSize = {1200, 750};
     _bypassed.store(shouldBypassEffect);
 }
 
-- (void)setRenderingOffline:(BOOL)renderingOffline {
-    [super setRenderingOffline:renderingOffline];
-    _offline.store(renderingOffline);
-}
-
 // ─── State ───────────────────────────────────────────────────────────────────
 
 - (NSDictionary<NSString*, id>*)fullState {
@@ -195,24 +190,27 @@ static const NSSize kViewSize = {1200, 750};
 }
 
 - (void)setFullState:(NSDictionary<NSString*, id>*)fullState {
-    // The project state below holds every param, and restoring a button's
-    // value would press it, so the parameter values the base class saved are
-    // left out. The tree shows the restored values once they're applied.
-    NSMutableDictionary* rest = [fullState mutableCopy];
-    [rest removeObjectForKey:@kAUPresetDataKey];
-    [super setFullState:rest];
     NSDictionary* project = fullState[kProjectStateKey];
-    if (![project isKindOfClass:[NSDictionary class]]) return;
-    self.projectState = project;
-    __weak HelloA2aAudioUnit* weakSelf = self;
-    void (^restore)(void) = ^{
-        [weakSelf.controller restoreProjectState:project];
-    };
-    if ([NSThread isMainThread]) {
-        restore();
-    } else {
-        dispatch_async(dispatch_get_main_queue(), restore);
+    if ([project isKindOfClass:[NSDictionary class]]) {
+        // The project state holds every param, and restoring a button's value
+        // would press it, so the parameter values the base class saved are
+        // left out. The tree shows the restored values once they're applied.
+        NSMutableDictionary* rest = [fullState mutableCopy];
+        [rest removeObjectForKey:@kAUPresetDataKey];
+        [super setFullState:rest];
+        self.projectState = project;
+        __weak HelloA2aAudioUnit* weakSelf = self;
+        void (^restore)(void) = ^{
+            [weakSelf.controller restoreProjectState:project];
+        };
+        if ([NSThread isMainThread]) {
+            restore();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), restore);
+        }
+        return;
     }
+    [super setFullState:fullState];
 }
 
 // ─── Render ──────────────────────────────────────────────────────────────────
@@ -236,7 +234,6 @@ static const NSSize kViewSize = {1200, 750};
     _inputChannels = _inputBuffer.floatChannelData;
     _outputChannels = _outputBuffer.floatChannelData;
     _outputChannelCount = output.channelCount;
-    _offline.store(self.isRenderingOffline);
     _bypassed.store(self.shouldBypassEffect);
     __weak HelloA2aAudioUnit* weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -290,7 +287,7 @@ static const NSSize kViewSize = {1200, 750};
             outputData->mBuffers[b].mDataByteSize = frameCount * sizeof(float);
         }
 
-        if (void* pointer = unit->_transportBlockPointer.load(std::memory_order_relaxed)) {
+        if (void* pointer = unit->_transportBlockPointer.load(std::memory_order_acquire)) {
             __unsafe_unretained AUHostTransportStateBlock transportBlock = (__bridge AUHostTransportStateBlock)pointer;
             AUHostTransportStateFlags flags = 0;
             if (transportBlock(&flags, nullptr, nullptr, nullptr)) {
@@ -299,7 +296,6 @@ static const NSSize kViewSize = {1200, 750};
         }
 
         bool bypassed = unit->_bypassed.load(std::memory_order_relaxed);
-        bool offline = unit->_offline.load(std::memory_order_relaxed);
         if (bypassed) {
             // The track's audio passes through, but the model keeps listening
             // (into a scratch buffer) so it picks up in context afterwards.
@@ -307,7 +303,7 @@ static const NSSize kViewSize = {1200, 750};
             for (UInt32 b = 0; b < scratch->mNumberBuffers; ++b) {
                 scratch->mBuffers[b].mDataByteSize = frameCount * sizeof(float);
             }
-            host->render(input, scratch, frameCount, offline);
+            host->render(input, scratch, frameCount);
             for (UInt32 b = 0; b < outputData->mNumberBuffers; ++b) {
                 float* out = static_cast<float*>(outputData->mBuffers[b].mData);
                 const void* in = input ? input->mBuffers[std::min(b, input->mNumberBuffers - 1)].mData : nullptr;
@@ -317,10 +313,11 @@ static const NSSize kViewSize = {1200, 750};
                     std::memcpy(out, in, frameCount * sizeof(float));
                 }
             }
+            if (!input) *actionFlags |= kAudioUnitRenderAction_OutputIsSilence;
             return noErr;
         }
 
-        if (!host->render(input, outputData, frameCount, offline)) {
+        if (!host->render(input, outputData, frameCount)) {
             *actionFlags |= kAudioUnitRenderAction_OutputIsSilence;
         }
         return noErr;

@@ -4,6 +4,7 @@
 // everything else (audio I/O, model loading, calibration).
 
 #import <Cocoa/Cocoa.h>
+#import "HelloA2aAudioIO.h"
 #import "HelloA2aController.h"
 #include "HelloA2aProcessor.h"
 #include "absl/flags/flag.h"
@@ -47,7 +48,10 @@ ABSL_FLAG(std::string, releases_url, "", "Where to check for a newer release (re
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
-    _controller = [[HelloA2aController alloc] initWithProcessor:&_processor launchOptions:_launchOptions];
+    HelloA2aAudioIO* audioIO = [[HelloA2aAudioIO alloc] initWithProcessor:&_processor];
+    _controller = [[HelloA2aController alloc] initWithProcessor:&_processor
+                                                        audioIO:audioIO
+                                                  launchOptions:_launchOptions];
 
     [self setupMenuBar];
 
