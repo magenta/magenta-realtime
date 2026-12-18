@@ -35,10 +35,12 @@ static NSArray<NSString*>* mirrorParamMessages() {
     return types;
 }
 
-/// Params a project neither saves nor restores: the silence countdown's, and
-/// the input channels, which the DAW routes (`useTrackChannels`).
+/// Params a project neither saves nor restores: the silence countdown's, the
+/// input channels, which the DAW routes (`useTrackChannels`), and the I/O
+/// offset, which the plugin's UI doesn't show, so a project can't leave one
+/// set that can't be seen or changed.
 static NSArray<NSNumber*>* unsavedParams() {
-    static NSArray* params = @[@(A2aParamForceSilence), @(A2aParamInputChannelMode)];
+    static NSArray* params = @[@(A2aParamForceSilence), @(A2aParamInputChannelMode), @(A2aParamIoOffsetFrames)];
     return params;
 }
 

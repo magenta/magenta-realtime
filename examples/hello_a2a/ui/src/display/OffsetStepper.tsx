@@ -3,7 +3,7 @@ import Tooltip from '@mui/material/Tooltip';
 import {useEffect, useRef, useState} from 'react';
 import {CalibrationCallout} from '../components/CalibrationCallout';
 import {FRAME_MS} from '../constants';
-import {A2aParamIndex, isAUv3} from '../ipc';
+import {A2aParamIndex} from '../ipc';
 import {onNativeEvent, sendParam} from '../hooks/useA2aState';
 import type {A2aState} from '../hooks/useA2aState';
 import styles from './OffsetStepper.module.css';
@@ -65,11 +65,7 @@ export function OffsetStepper({
         .join(' ')}
     >
       <Tooltip
-        title={
-          isAUv3
-            ? "Lines the model's playing up with yours, making up for your audio interface's delay."
-            : "Lines the model's playing up with yours, making up for your audio interface's delay. Calibrate to set it automatically."
-        }
+        title="Lines the model's playing up with yours, making up for your audio interface's delay. Calibrate to set it automatically."
         placement="bottom"
         arrow
       >
