@@ -201,32 +201,45 @@ export default function App() {
                   />
                 ))}
               </div>
-              <OffsetStepper state={state} className={styles.offset} />
-              <CalibrationCallout
-                open={showCalibrationCallout}
-                message={
-                  <>
-                    <b>New audio config detected.</b> Calibrate for better sync.
-                  </>
-                }
-                onDismiss={() => setCalibrationCalloutDismissedFor(devicePair)}
-              >
-                <A2aButton
-                  className={[
-                    styles.lastButton,
-                    needsCalibration && !calibrating && styles.needsCalibration,
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  icon={<MyLocation />}
-                  label="Calibrate"
-                  selected={calibrating}
-                  disabled={!!state.settings?.inputFile}
-                  onClick={() =>
-                    calibrating ? closeCalibration() : setCalibrating(true)
+              <OffsetStepper
+                state={state}
+                className={[styles.offset, isAUv3 && styles.lastButton]
+                  .filter(Boolean)
+                  .join(' ')}
+              />
+              {/* In a DAW the offset is set by ear, without calibrating. */}
+              {!isAUv3 && (
+                <CalibrationCallout
+                  open={showCalibrationCallout}
+                  message={
+                    <>
+                      <b>New audio config detected.</b> Calibrate for better
+                      sync.
+                    </>
                   }
-                />
-              </CalibrationCallout>
+                  onDismiss={() =>
+                    setCalibrationCalloutDismissedFor(devicePair)
+                  }
+                >
+                  <A2aButton
+                    className={[
+                      styles.lastButton,
+                      needsCalibration &&
+                        !calibrating &&
+                        styles.needsCalibration,
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    icon={<MyLocation />}
+                    label="Calibrate"
+                    selected={calibrating}
+                    disabled={!!state.settings?.inputFile}
+                    onClick={() =>
+                      calibrating ? closeCalibration() : setCalibrating(true)
+                    }
+                  />
+                </CalibrationCallout>
+              )}
             </header>
             <Display state={state} mode={displayMode} />
           </div>

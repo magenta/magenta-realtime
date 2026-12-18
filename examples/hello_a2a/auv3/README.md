@@ -48,7 +48,7 @@ The plugin's own files:
 | Keeps ticking with its window closed; loads the start model when the host first plays | A plugin's UI may stay closed | Controller: *runs with its window closed* |
 | The host's play and stop work Play; reports latency for delay compensation | The DAW's transport and timeline | Controller: *follows the host* |
 | Saves the model, prompt (preset or text), preset group (by stable key), playout cushion (`virtualCapacity`), params and Mirror with the project, and restores them without changing the plugin's own settings. Mirror comes back once the model has loaded, as which params it sets depends on the model; a prompt or Mirror set while it loads wins | A plugin comes back with its project | Controller: *saves with the project*; `fullState` |
-| Leaves out Save audio, MIDI map, and the input and output devices and input channel (below the display and in Direct Input Calibration); takes the track's channels as they come | The DAW records, maps MIDI and routes the track's audio | The UI, where `isAUv3`; controller: *follows the host* |
+| Leaves out Save audio, MIDI map, Calibrate, and the input and output devices and input channel (below the display); takes the track's channels as they come | The DAW records, maps MIDI and routes the track's audio; the offset is set by ear | The UI, where `isAUv3`; controller: *follows the host* |
 | Doesn't listen to MIDI sources or buffer export audio in RAM | The DAW maps MIDI to the parameters and records the track itself | Controller: *DAW owns MIDI and recording* |
 | Every MIDI-mappable control is an AU parameter: knobs over the app's ranges, and Mirror and Coarse and Fine Style as their knobs show them. Presets are Next and Previous preset, through the group the UI shows. Play and the roles follow the app's state; pressing Reset in the UI, or selecting the preset Next or Previous preset would, shows on its parameter | The DAW maps MIDI and automation to parameters | `HelloA2aAUParameters.mm`; the controller's `uiMessageHandler` |
 | Keeps WebKit painting | The plugin's remote view looks occluded to WebKit | Controller: *the UI, for a DAW* |
@@ -77,7 +77,7 @@ The tree follows the app's knob values, playing state and roles as they change. 
 
 ## Timing
 
-The I/O offset works as in the app. The plugin reports `max(0, virtual capacity − (6 − offset) × 1920)` samples as its latency, with the offset in 40 ms frames. At the offsets a calibration gives for live playing, that's 0: the model's anticipation covers the round trip, as it does in the app. From 112 ms up (with the default 6144-sample cushion), the DAW's delay compensation keeps the output in time with pre-recorded tracks.
+The I/O offset works as in the app, set by ear (the plugin has no Calibrate button). The plugin reports `max(0, virtual capacity − (6 − offset) × 1920)` samples as its latency, with the offset in 40 ms frames. At the offsets live playing needs, that's 0: the model's anticipation covers the round trip, as it does in the app. From 112 ms up (with the default 6144-sample cushion), the DAW's delay compensation keeps the output in time with pre-recorded tracks.
 
 ## Other differences
 

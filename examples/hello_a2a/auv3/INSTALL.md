@@ -48,7 +48,7 @@ If the plugin doesn't appear in your DAW, the macOS registration database may be
   * **Reset, Next preset and Previous preset** act each time they turn on. A momentary MIDI button acts on every press; a Live note mapping turns them on and off on alternate presses, so it acts on every other one. Next and Previous preset step through the presets in the tab the plugin shows (the built-in presets or **Custom**), round from either end.
   * *Ableton Live:* to add Next preset or Previous preset in Configure mode, select the preset just below or above the selected one.
 * **Timing:**
-  * **Live playing through the DAW:** calibrate as in the app, or tune **Offset** by ear. A calibration needs the plugin's output to reach its input, e.g. speakers and a mic on a monitored track.
+  * **Live playing through the DAW:** tune **Offset** by ear until the model plays in time with you. The plugin has no Calibrate button.
   * **Pre-recorded tracks:** set **Offset** to 112 ms or more (up to 240 ms). The plugin then reports its latency, and your DAW's delay compensation keeps the output in time with the other tracks.
 * **Bypass:** bypassing the plugin passes the track's dry audio straight through while keeping the model listening in the background so it picks up in context when un-bypassed. Note that the model still uses GPU while bypassed, and at Offset > 112 ms the dry pass-through is undelayed relative to the DAW's delay compensation.
 * **Sample rate and buffer size:** any sample rate works; the plugin converts to and from the model's 48 kHz. Use a buffer size of 1024 samples or less. Larger buffers need a larger virtual capacity (Developer Drawer, ⌘⇧D), which is saved with your project.
