@@ -31,3 +31,13 @@ After a successful build, the app is deployed to `~/Applications/MRT3 - Hello A2
 3.  Configure buffer sizes and other parameters if needed.
 4.  Start the engine.
 5.  Use the UI to monitor waveforms and adjust latency compensation (IO Offset).
+
+## Audio Unit plugin
+
+Hello A2A also runs inside a DAW as an AUv3 audio effect, with the app's UI and the track's audio as its input. Build and register it with:
+
+```bash
+cmake --build build --target deploy_mrt3_hello_a2a_au -j10
+```
+
+It's deployed to `~/Applications/MRT3 - Hello A2A (AU).app` and shows up in DAWs as **Google: MRT3 - Hello A2A**. See [`examples/hello_a2a/auv3/INSTALL.md`](../../examples/hello_a2a/auv3/INSTALL.md) for using it, and [`examples/hello_a2a/auv3/README.md`](../../examples/hello_a2a/auv3/README.md) for how it differs from the app.

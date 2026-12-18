@@ -11,6 +11,8 @@ import styles from './RoleSection.module.css';
 export function RoleSection({state}: {state: A2aState}) {
   const on = state.roles ?? [];
   const auto = on.length === 0;
+  const label = (role: string) =>
+    state.controlLabels?.[roleTargetId(role)] ?? '';
   const button = (
     key: string,
     label: string,
@@ -50,11 +52,11 @@ export function RoleSection({state}: {state: A2aState}) {
         </Tooltip>
       </span>
       <div className={styles.buttons}>
-        {button('auto', 'Auto', auto, () =>
+        {button('auto', label('auto'), auto, () =>
           postA2aMessage({type: 'toggleAutoRole'}),
         )}
-        {ROLES.map(({role, label}) =>
-          button(role, label, on.includes(role), () =>
+        {ROLES.map(role =>
+          button(role, label(role), on.includes(role), () =>
             postA2aMessage({type: 'toggleRole', role}),
           ),
         )}

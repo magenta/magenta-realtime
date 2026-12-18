@@ -6,6 +6,7 @@ import {
   A2aParamIndex,
   type AudioDeviceInfo,
   type CalibrationMode,
+  isAUv3,
   postA2aMessage,
 } from '../ipc';
 import {type A2aState, sendParam} from '../hooks/useA2aState';
@@ -194,7 +195,14 @@ function DeviceDropdown({
 }) {
   const selected = devices?.find(d => d.selected);
   return (
-    <MagentaDropdown id={id} label={selected?.name ?? '—'} width="auto">
+    <MagentaDropdown
+      id={id}
+      label={selected?.name ?? '—'}
+      width="auto"
+      // In a DAW, the host routes the track's audio. It keeps its space, so
+      // the panel lays out the same either way.
+      buttonClassName={isAUv3 ? styles.hidden : undefined}
+    >
       {(devices ?? []).map(d => (
         <MenuItem
           key={d.id}

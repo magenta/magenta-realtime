@@ -22,18 +22,16 @@ function groupLabel(group: PresetGroup) {
 export function usePresets(state: A2aState) {
   const groups = state.promptPresets ?? [];
   const userPresets = groups.find(g => g.user)?.presets ?? [];
-  const [picked, setCategory] = useState<string>();
-  const group = groups.find(g => groupLabel(g) === picked) ?? groups[0];
+  // Native keeps the shown group, which `stepPreset` steps through.
+  const group = groups[state.presetGroup ?? 0] ?? groups[0];
+  const setCategory = (label: string) => {
+    const index = groups.findIndex(g => groupLabel(g) === label);
+    if (index >= 0) postA2aMessage({type: 'selectPresetGroup', index});
+  };
 
   const [renamingId, setRenamingId] = useState<string>();
-  useEffect(
-    () =>
-      onNativeEvent('presetSaved', id => {
-        setCategory(USER_GROUP_LABEL);
-        setRenamingId(id);
-      }),
-    [],
-  );
+  // Native shows the saved presets as it saves one.
+  useEffect(() => onNativeEvent('presetSaved', id => setRenamingId(id)), []);
 
   const current = state.currentPrompt;
   const saveable = !!state.presetSaveable;

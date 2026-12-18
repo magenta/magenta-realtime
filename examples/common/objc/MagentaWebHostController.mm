@@ -60,6 +60,13 @@
             @"window.onerror = function(msg, url, line, col, error) { window.webkit.messageHandlers.auHost.postMessage({type:'log', value:'JS Error: '+msg+ ' @ line '+line}); };"
             @"var origLog = console.log; console.log = function(msg) { window.webkit.messageHandlers.auHost.postMessage({type:'log', value:''+msg}); origLog(msg); };",
             self.hostMode ?: @"standalone"];
+        if (self.initialUIState) {
+            NSData* json = [NSJSONSerialization dataWithJSONObject:self.initialUIState options:0 error:nil];
+            if (json) {
+                js = [js stringByAppendingFormat:@"window.__INITIAL_STATE__ = %@;",
+                                                 [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
+            }
+        }
         WKUserScript *script = [[WKUserScript alloc] initWithSource:js injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
         [config.userContentController addUserScript:script];
         [config.userContentController addScriptMessageHandler:self name:@"auHost"];
@@ -75,7 +82,7 @@
             [_webView loadRequest:[NSURLRequest requestWithURL:
                 [NSURL URLWithString:[NSString stringWithFormat:@"http://localhost:%d", self.devServerPort]]]];
         } else {
-            NSBundle* bundle = [NSBundle mainBundle];
+            NSBundle* bundle = [NSBundle bundleForClass:[self class]];
             NSString* uiPath = [bundle pathForResource:@"index" ofType:@"html" inDirectory:self.uiDirectoryName];
             if (uiPath) {
                 NSURL* url = [NSURL fileURLWithPath:uiPath];
@@ -86,17 +93,12 @@
         }
     }
 
-    if (_tickTimer) [_tickTimer invalidate];
-    _tickTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/25.0
-                                                  target:self
-                                                selector:@selector(tick)
-                                                userInfo:nil
-                                                 repeats:YES];
+    [self startTicking];
 }
 
 - (void)viewDidDisappear {
     [super viewDidDisappear];
-    if (_tickTimer) { [_tickTimer invalidate]; _tickTimer = nil; }
+    if (!self.tickWhileHidden) [self stopTicking];
     if (_webView) {
         [_webView.configuration.userContentController removeScriptMessageHandlerForName:@"auHost"];
         [_webView removeFromSuperview];
@@ -106,6 +108,37 @@
 
 - (void)dealloc {
     [_tickTimer invalidate];
+}
+
+// ─── Tick ────────────────────────────────────────────────────────────────────
+
+- (void)setTickWhileHidden:(BOOL)tickWhileHidden {
+    _tickWhileHidden = tickWhileHidden;
+    if (tickWhileHidden) {
+        [self startTicking];
+    } else if (!_webView) {
+        [self stopTicking];
+    }
+}
+
+- (void)startTicking {
+    if (_tickTimer) return;
+    __weak MagentaWebHostController* weakSelf = self;
+    _tickTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/25.0
+                                                 repeats:YES
+                                                   block:^(NSTimer* _Nonnull timer) {
+        MagentaWebHostController* strongSelf = weakSelf;
+        if (strongSelf) {
+            [strongSelf tick];
+        } else {
+            [timer invalidate];
+        }
+    }];
+}
+
+- (void)stopTicking {
+    [_tickTimer invalidate];
+    _tickTimer = nil;
 }
 
 // ─── State Push to React ─────────────────────────────────────────────────────

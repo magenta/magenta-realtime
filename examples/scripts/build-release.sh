@@ -1,8 +1,8 @@
 #!/bin/bash
 # Copyright 2026 Google LLC
 
-# Build all MRT2 applications, plugins, and externals, sign them,
-# and package them into the 6 ZIP files required for web distribution.
+# Build all MRT2/MRT3 applications, plugins, and externals, sign them,
+# and package them into the 7 ZIP files required for web distribution.
 #
 # Usage: ./examples/scripts/build-release.sh [output_directory] [--keychain-profile <profile>]
 
@@ -111,6 +111,7 @@ JAM_APP="$APP_DIR/MRT2 - Jam.app"
 STANDALONE_APP="$APP_DIR/MRT2.app"
 AU_APP="$APP_DIR/MRT2 (AU).app"
 HELLO_A2A_APP="$APP_DIR/MRT3 - Hello A2A.app"
+HELLO_A2A_AU_APP="$APP_DIR/MRT3 - Hello A2A (AU).app"
 
 MAX_EXTERNAL="$HOME/Documents/Max 9/Library/mrt2~.mxo"
 PD_EXTERNAL="$HOME/Documents/Pd/externals/mrt2~"
@@ -219,11 +220,25 @@ rm -f "$OUT_DIR/MRT3 - Hello A2A.zip"
 ditto -c -k --keepParent "$HELLO_A2A_APP" "$OUT_DIR/MRT3 - Hello A2A.zip"
 echo "✓ Created MRT3 - Hello A2A.zip"
 
+# --- 7. MRT3 - Hello A2A (AU).zip ---
+echo "Creating: MRT3 - Hello A2A (AU).zip..."
+verify_exists "$HELLO_A2A_AU_APP" "MRT3 - Hello A2A (AU) Host App"
+verify_exists "$REPO_ROOT/examples/hello_a2a/auv3/INSTALL.md" "Hello A2A AU INSTALL.md"
+
+STAGE_HELLO_A2A_AU="$STAGE_DIR/hello_a2a_au"
+mkdir -p "$STAGE_HELLO_A2A_AU"
+ditto "$HELLO_A2A_AU_APP" "$STAGE_HELLO_A2A_AU/MRT3 - Hello A2A (AU).app"
+cp "$REPO_ROOT/examples/hello_a2a/auv3/INSTALL.md" "$STAGE_HELLO_A2A_AU/INSTALL.md"
+
+rm -f "$OUT_DIR/MRT3 - Hello A2A (AU).zip"
+ditto -c -k "$STAGE_HELLO_A2A_AU" "$OUT_DIR/MRT3 - Hello A2A (AU).zip"
+echo "✓ Created MRT3 - Hello A2A (AU).zip"
+
 # Clean up staging
 rm -rf "$STAGE_DIR"
 
 echo "================================================================================"
-echo "✓ All 6 ZIP packages successfully created in: $OUT_DIR"
+echo "✓ All 7 ZIP packages successfully created in: $OUT_DIR"
 ls -la "$OUT_DIR"/*.zip
 echo ""
 echo "Next step: Upload these ZIP files to Google Cloud Storage:"

@@ -24,7 +24,7 @@ import {DISPLAY_MODES, Display, type DisplayMode} from './display/Display';
 import {OffsetStepper} from './display/OffsetStepper';
 import {onNativeEvent, sendParam, useA2aState} from './hooks/useA2aState';
 import {ScrollFade} from './components/ScrollFade';
-import {A2aParamIndex, postA2aMessage} from './ipc';
+import {A2aParamIndex, isAUv3, postA2aMessage} from './ipc';
 import {MidiLearnable} from './midi/MidiLearnable';
 import {MidiLearnProvider, useMidiLearnState} from './midi/useMidiLearn';
 import {AudioDevicesSection} from './sections/AudioDevicesSection';
@@ -112,7 +112,7 @@ export default function App() {
                       <PlayArrow />
                     )
                   }
-                  label={state.isPlaying ? 'Stop' : 'Play'}
+                  label={state.isPlaying ? 'Stop' : state.controlLabels?.play}
                   disabled={transportDisabled}
                   onClick={() =>
                     postA2aMessage({
@@ -136,7 +136,7 @@ export default function App() {
                 >
                   <A2aButton
                     icon={<Refresh />}
-                    aria-label="Reset"
+                    aria-label={state.controlLabels?.reset}
                     disabled={transportDisabled}
                     onClick={() => postA2aMessage({type: 'resetModel'})}
                   />
@@ -167,25 +167,28 @@ export default function App() {
                   </Tooltip>
                 </span>
               </ErrorAnchor>
-              <Tooltip
-                title={canSave ? 'Save all audio since last reset' : ''}
-                placement="bottom"
-                arrow
-              >
-                <A2aButton
-                  icon={<Download />}
-                  label={
-                    canSave && !calibrating ? (
-                      <span className={styles.saveTime}>
-                        {formatMinutes(state.exportSeconds ?? 0)}
-                      </span>
-                    ) : undefined
-                  }
-                  aria-label="Save audio"
-                  disabled={!canSave}
-                  onClick={() => postA2aMessage({type: 'saveAudio'})}
-                />
-              </Tooltip>
+              {/* A DAW records the plugin's output itself. */}
+              {!isAUv3 && (
+                <Tooltip
+                  title={canSave ? 'Save all audio since last reset' : ''}
+                  placement="bottom"
+                  arrow
+                >
+                  <A2aButton
+                    icon={<Download />}
+                    label={
+                      canSave && !calibrating ? (
+                        <span className={styles.saveTime}>
+                          {formatMinutes(state.exportSeconds ?? 0)}
+                        </span>
+                      ) : undefined
+                    }
+                    aria-label="Save audio"
+                    disabled={!canSave}
+                    onClick={() => postA2aMessage({type: 'saveAudio'})}
+                  />
+                </Tooltip>
+              )}
               <div className={styles.spacer} />
               <div className={styles.displayModes}>
                 {DISPLAY_MODES.map(m => (
@@ -198,32 +201,43 @@ export default function App() {
                   />
                 ))}
               </div>
-              <OffsetStepper state={state} className={styles.offset} />
-              <CalibrationCallout
-                open={showCalibrationCallout}
-                message={
-                  <>
-                    <b>New audio config detected.</b> Calibrate for better sync.
-                  </>
-                }
-                onDismiss={() => setCalibrationCalloutDismissedFor(devicePair)}
-              >
-                <A2aButton
-                  className={[
-                    styles.lastButton,
-                    needsCalibration && !calibrating && styles.needsCalibration,
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  icon={<MyLocation />}
-                  label="Calibrate"
-                  selected={calibrating}
-                  disabled={!!state.settings?.inputFile}
-                  onClick={() =>
-                    calibrating ? closeCalibration() : setCalibrating(true)
-                  }
-                />
-              </CalibrationCallout>
+              {/* In a DAW the plugin keeps its default offset, so neither
+                  Offset nor Calibrate shows. */}
+              {!isAUv3 && (
+                <>
+                  <OffsetStepper state={state} className={styles.offset} />
+                  <CalibrationCallout
+                    open={showCalibrationCallout}
+                    message={
+                      <>
+                        <b>New audio config detected.</b> Calibrate for better
+                        sync.
+                      </>
+                    }
+                    onDismiss={() =>
+                      setCalibrationCalloutDismissedFor(devicePair)
+                    }
+                  >
+                    <A2aButton
+                      className={[
+                        styles.lastButton,
+                        needsCalibration &&
+                          !calibrating &&
+                          styles.needsCalibration,
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      icon={<MyLocation />}
+                      label="Calibrate"
+                      selected={calibrating}
+                      disabled={!!state.settings?.inputFile}
+                      onClick={() =>
+                        calibrating ? closeCalibration() : setCalibrating(true)
+                      }
+                    />
+                  </CalibrationCallout>
+                </>
+              )}
             </header>
             <Display state={state} mode={displayMode} />
           </div>
@@ -256,18 +270,21 @@ export default function App() {
                     />
                   ))}
                   <div className={styles.spacer} />
-                  <Tooltip
-                    title={midi.learning ? '' : 'MIDI Mapping'}
-                    placement="bottom"
-                    arrow
-                  >
-                    <A2aButton
-                      icon={<MidiIcon />}
-                      aria-label="MIDI map"
-                      selected={midi.learning}
-                      onClick={() => midi.setLearning(!midi.learning)}
-                    />
-                  </Tooltip>
+                  {/* A DAW maps MIDI to the plugin's parameters itself. */}
+                  {!isAUv3 && (
+                    <Tooltip
+                      title={midi.learning ? '' : 'MIDI Mapping'}
+                      placement="bottom"
+                      arrow
+                    >
+                      <A2aButton
+                        icon={<MidiIcon />}
+                        aria-label="MIDI map"
+                        selected={midi.learning}
+                        onClick={() => midi.setLearning(!midi.learning)}
+                      />
+                    </Tooltip>
+                  )}
                   <Tooltip
                     title={settings ? '' : 'Settings'}
                     placement="bottom"

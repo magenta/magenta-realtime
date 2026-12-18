@@ -37,9 +37,8 @@ export const DEFAULT_MIC_CALIBRATION: MicCalibrationOptions = {
   fullModelPipeline: false,
 };
 
-/** Role names as native knows them, in the order the UI shows them. */
-export const ROLES = [
-  {role: 'drums', label: 'Drums'},
-  {role: 'bass', label: 'Bass'},
-  {role: 'other', label: 'Other'},
-];
+/**
+ * Role names as native knows them, in the order the UI shows them. Their
+ * labels come from native (`controlLabels`), by `roleTargetId`.
+ */
+export const ROLES = ['drums', 'bass', 'other'];

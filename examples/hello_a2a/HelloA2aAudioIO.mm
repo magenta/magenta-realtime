@@ -75,18 +75,7 @@ ChannelView ablChannel(const AudioBufferList* abl, int ch) {
 }
 
 float channelPeak(ChannelView v, AVAudioFrameCount frames) {
-    float peak = 0.0f;
-    for (AVAudioFrameCount i = 0; i < frames; ++i) {
-        peak = std::max(peak, std::fabs(v.data[i * v.stride]));
-    }
-    return peak;
-}
-
-void raiseTo(std::atomic<float>& peak, float value) {
-    float current = peak.load(std::memory_order_relaxed);
-    while (value > current &&
-           !peak.compare_exchange_weak(current, value, std::memory_order_relaxed)) {
-    }
+    return hello_a2a::audio::bufferPeak(v.data, frames, v.stride);
 }
 
 // Everything the input callback touches on the render thread. Rebuilt only
@@ -319,6 +308,12 @@ AudioDeviceID deviceForUID(NSString* uid, bool input) {
     BOOL _outputDesiredRunning;
 }
 
+@synthesize preferredInputUID = _preferredInputUID;
+@synthesize preferredOutputUID = _preferredOutputUID;
+@synthesize devicesChangedHandler = _devicesChangedHandler;
+@synthesize inLatencyMs = _inLatencyMs;
+@synthesize outLatencyMs = _outLatencyMs;
+
 - (instancetype)initWithProcessor:(hello_a2a::HelloA2aProcessor*)processor {
     if (self = [super init]) {
         _processor = processor;
@@ -382,19 +377,7 @@ AudioDeviceID deviceForUID(NSString* uid, bool input) {
         bool successL = proc->ring_L().read(outL, frameCount);
         bool successR = proc->ring_R().read(outR, frameCount);
 
-        float volume = proc->volume().load();
-        float modelVol = volume * std::pow(10.0f, proc->output_gain_db().load() / 20.0f);
-        float leftVol = proc->file_output().load() ? volume : modelVol;
-        if (leftVol != 1.0f) {
-            for (AVAudioFrameCount i = 0; i < frameCount; ++i) {
-                outL[i] *= leftVol;
-            }
-        }
-        if (outR != outL && modelVol != 1.0f) {
-            for (AVAudioFrameCount i = 0; i < frameCount; ++i) {
-                outR[i] *= modelVol;
-            }
-        }
+        hello_a2a::audio::applyOutputGain(*proc, outL, outR, frameCount);
 
         if (!successL || !successR) {
             static int underrun_count = 0;
@@ -447,34 +430,17 @@ AudioDeviceID deviceForUID(NSString* uid, bool input) {
         const int total = ablChannelCount(inputData);
         if (total <= 0) return noErr;
 
-        // Channel selection, on the raw device buffer. Protocol:
-        //   0: Stereo 1+2 (legacy)  <0: stereo pair from -mode (1-based)
-        //   >0: mono channel (1-based)
-        // Done before any resampling, so the picker keeps reaching every
-        // hardware channel and a runtime channel change never has to
-        // rebuild the converter.
-        int mode = proc->input_channel_mode().load();
-        if (mode == 0) mode = -1;
-        int chL, chR;
-        if (mode < 0) {
-            chL = -mode - 1;
-            chR = chL + 1;
-        } else {
-            chL = mode - 1;
-            chR = chL;
-        }
-        // A selection left over from a wider device would otherwise read
-        // past the buffer list; fall back to the first channel rather than
-        // going silent.
-        if (chL >= total) chL = 0;
-        if (chR >= total) chR = chL;
+        // Channel selection, on the raw device buffer (before resampling so
+        // the picker reaches every hardware channel without rebuilding the
+        // converter).
+        auto [chL, chR] = hello_a2a::audio::selectInputChannels(proc->input_channel_mode().load(), total);
 
         ChannelView vL = ablChannel(inputData, chL);
         ChannelView vR = ablChannel(inputData, chR);
         if (!vL.data || !vR.data) return noErr;
 
-        raiseTo(chain->peakL, channelPeak(vL, frameCount));
-        raiseTo(chain->peakR, channelPeak(vR, frameCount));
+        hello_a2a::audio::raisePeak(chain->peakL, channelPeak(vL, frameCount));
+        hello_a2a::audio::raisePeak(chain->peakR, channelPeak(vR, frameCount));
 
         if (!chain->feeding.load(std::memory_order_relaxed) &&
             !proc->calibration_engine().is_active()) {
@@ -882,6 +848,10 @@ AudioDeviceID deviceForUID(NSString* uid, bool input) {
     if (!_inputRunning || !self.isInputConfigured) return NO;
     *left = _inputChain->peakL.exchange(0.0f, std::memory_order_relaxed);
     *right = _inputChain->peakR.exchange(0.0f, std::memory_order_relaxed);
+    return YES;
+}
+
+- (BOOL)requiresMicPermission {
     return YES;
 }
 

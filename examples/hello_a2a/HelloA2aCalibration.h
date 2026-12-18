@@ -2,7 +2,7 @@
 #import <Foundation/Foundation.h>
 #include "HelloA2aProcessor.h"
 
-@class HelloA2aAudioIO;
+@protocol HelloA2aAudioIO;
 
 /// Runs the round-trip latency calibration: warms the pipeline, derives the
 /// steady-state buffering, then hands the audio path to `CalibrationEngine`.
@@ -10,7 +10,7 @@
 @interface HelloA2aCalibration : NSObject
 
 - (instancetype)initWithProcessor:(hello_a2a::HelloA2aProcessor*)processor
-                          audioIO:(HelloA2aAudioIO*)audioIO;
+                          audioIO:(id<HelloA2aAudioIO>)audioIO;
 
 @property (nonatomic, copy) void (^logHandler)(NSString* message, NSString* level);
 @property (nonatomic, copy) void (^progressHandler)(float progress, NSString* status);

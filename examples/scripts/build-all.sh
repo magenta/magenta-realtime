@@ -56,8 +56,9 @@ if [[ "$MODE" == "all" || "$MODE" == "collider" ]]; then
   build_target "deploy_mrt2_collider" "Collider App"
 fi
 
-# 4. Hello A2A
+# 4. Hello A2A / AUv3
 if [[ "$MODE" == "all" || "$MODE" == "a2a" ]]; then
+  build_target "deploy_mrt3_hello_a2a_au" "MRT3 - Hello A2A AUv3"
   build_target "deploy_mrt3_hello_a2a" "MRT3 - Hello A2A"
 fi
 

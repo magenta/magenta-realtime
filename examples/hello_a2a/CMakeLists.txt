@@ -19,10 +19,9 @@
 set(APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../common/assets/AppIcon.icns")
 set_source_files_properties(${APP_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 
-add_executable(hello_a2a MACOSX_BUNDLE
-    HelloA2a.mm
+# ─── Shared native core (compiled once, linked by standalone app and AUv3) ───
+add_library(hello_a2a_core OBJECT
     HelloA2aController.mm
-    HelloA2aAudioIO.mm
     HelloA2aCalibration.mm
     HelloA2aExport.mm
     HelloA2aProcessor.mm
@@ -40,23 +39,20 @@ add_executable(hello_a2a MACOSX_BUNDLE
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaModelManager.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaOnboarding.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc/MagentaSettings.mm
-    ${APP_ICON}
 )
 
-target_include_directories(hello_a2a PRIVATE
+target_include_directories(hello_a2a_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/calibration
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/objc
 )
-target_compile_options(hello_a2a PRIVATE -fobjc-arc)
+target_compile_options(hello_a2a_core PRIVATE -fobjc-arc)
 # The processor is researcher-owned and still uses manual retain/release.
 set_source_files_properties(HelloA2aProcessor.mm PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
 
-target_link_libraries(hello_a2a PRIVATE
+target_link_libraries(hello_a2a_core PUBLIC
     magentart::core
-    absl::flags
-    absl::flags_parse
     "-framework Accelerate"
     "-framework AppKit"
     "-framework AudioToolbox"
@@ -65,6 +61,39 @@ target_link_libraries(hello_a2a PRIVATE
     "-framework CoreMIDI"
     "-framework WebKit"
     "-framework UniformTypeIdentifiers"
+)
+
+# Emits COMMAND arguments that bundle the shared UI, presets, demo loops and
+# MLX metallib into `BUNDLE_DIR` (used by both the standalone app and AUv3).
+function(hello_a2a_resource_copy_commands OUT_VAR BUNDLE_DIR)
+    set(a2a_dir "${CMAKE_SOURCE_DIR}/examples/hello_a2a")
+    set(${OUT_VAR}
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${BUNDLE_DIR}/Contents/Resources/ui"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${a2a_dir}/ui/dist" "${BUNDLE_DIR}/Contents/Resources/ui"
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${BUNDLE_DIR}/Contents/Resources/prompts"
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${BUNDLE_DIR}/Contents/Resources/presets"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${a2a_dir}/presets" "${BUNDLE_DIR}/Contents/Resources/presets"
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${BUNDLE_DIR}/Contents/Resources/demo"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${a2a_dir}/demo" "${BUNDLE_DIR}/Contents/Resources/demo"
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${mlx_BINARY_DIR}/mlx/backend/metal/kernels/mlx.metallib"
+            "${BUNDLE_DIR}/Contents/MacOS/mlx.metallib"
+        PARENT_SCOPE
+    )
+endfunction()
+
+add_executable(hello_a2a MACOSX_BUNDLE
+    HelloA2a.mm
+    HelloA2aAudioIO.mm
+    ${APP_ICON}
+)
+
+target_compile_options(hello_a2a PRIVATE -fobjc-arc -Werror=protocol)
+
+target_link_libraries(hello_a2a PRIVATE
+    hello_a2a_core
+    absl::flags
+    absl::flags_parse
 )
 
 set_target_properties(hello_a2a PROPERTIES
@@ -103,32 +132,11 @@ add_dependencies(build_hello_a2a_ui npm_install_root)
 add_dependencies(hello_a2a build_hello_a2a_ui)
 
 # ─── Deploy standalone app ───────────────────────────────────────────────────
+hello_a2a_resource_copy_commands(HELLO_A2A_RESOURCE_COMMANDS "$<TARGET_BUNDLE_DIR:hello_a2a>")
+
 add_custom_target(deploy_mrt3_hello_a2a
     DEPENDS hello_a2a
-    # Copy UI dist into app Resources
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-        "$<TARGET_BUNDLE_DIR:hello_a2a>/Contents/Resources/ui"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/ui/dist"
-        "$<TARGET_BUNDLE_DIR:hello_a2a>/Contents/Resources/ui"
-    # Copy built-in prompt presets (tokens + preview audio) into app Resources
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        "$<TARGET_BUNDLE_DIR:hello_a2a>/Contents/Resources/prompts"
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        "$<TARGET_BUNDLE_DIR:hello_a2a>/Contents/Resources/presets"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/presets"
-        "$<TARGET_BUNDLE_DIR:hello_a2a>/Contents/Resources/presets"
-    # Copy demo-mode input loops into app Resources
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        "$<TARGET_BUNDLE_DIR:hello_a2a>/Contents/Resources/demo"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/demo"
-        "$<TARGET_BUNDLE_DIR:hello_a2a>/Contents/Resources/demo"
-    # Copy mlx.metallib next to the binary
-    COMMAND ${CMAKE_COMMAND} -E copy
-        "${mlx_BINARY_DIR}/mlx/backend/metal/kernels/mlx.metallib"
-        "$<TARGET_BUNDLE_DIR:hello_a2a>/Contents/MacOS/mlx.metallib"
+    ${HELLO_A2A_RESOURCE_COMMANDS}
     COMMAND sh "${CMAKE_SOURCE_DIR}/examples/scripts/stamp-version.sh"
         "$<TARGET_BUNDLE_DIR:hello_a2a>/Contents/Info.plist"
     # Sign inside-out: nested mlx.metallib first, then the outer bundle.
