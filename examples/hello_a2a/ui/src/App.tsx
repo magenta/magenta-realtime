@@ -46,6 +46,8 @@ import {StatsSection} from './sections/StatsSection';
 import {StyleTweaksSection} from './sections/StyleTweaksSection';
 import styles from './App.module.css';
 
+const EMPTY_MIDI_MAPPINGS = {};
+
 function formatMinutes(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
@@ -64,12 +66,16 @@ export default function App() {
   const [micCalibration, setMicCalibration] = useState(DEFAULT_MIC_CALIBRATION);
   const presets = usePresets(state);
   const canSave = !!state.canSave;
-  const midi = useMidiLearnState(state.uiPrefs?.midiMappings ?? {}, {
-    presetIds: new Set(
-      state.promptPresets?.flatMap(g => g.presets.map(pr => pr.id)),
-    ),
-    paramSpecs: state.paramSpecs,
-  });
+  const midi = useMidiLearnState(
+    state.uiPrefs?.midiMappings ?? EMPTY_MIDI_MAPPINGS,
+    {
+      presetIds: new Set(
+        state.promptPresets?.flatMap(g => g.presets.map(pr => pr.id)),
+      ),
+      paramSpecs: state.paramSpecs,
+    },
+    state,
+  );
   const closeCalibration = () => {
     if (state.isCalibrating) postA2aMessage({type: 'cancelCalibration'});
     setCalibrating(false);

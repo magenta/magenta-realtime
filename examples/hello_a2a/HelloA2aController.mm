@@ -268,6 +268,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     double _autoIncrementElapsed;
     MIDIClientRef _midiClient;
     MIDIPortRef _midiInputPort;
+    MIDIPortRef _midiOutputPort;
     AVAudioPlayer* _previewPlayer;
     NSString* _previewingPresetId;
     NSArray<NSDictionary*>* _factoryPresetGroups;
@@ -553,6 +554,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         _appNapActivity = nil;
     }
     if (_midiInputPort) MIDIPortDispose(_midiInputPort);
+    if (_midiOutputPort) MIDIPortDispose(_midiOutputPort);
     if (_midiClient) MIDIClientDispose(_midiClient);
 }
 
@@ -722,8 +724,8 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         @(A2aParamAutoIncrementSubSubVariant).stringValue: @([_autoIncrementOn containsObject:@(A2aParamAutoIncrementSubSubVariant)] ? 1 : 0),
         @(A2aParamAutoIncrementIntervalSec).stringValue: @(_autoIncrementIntervalSec),
         @(A2aParamLiveInputStyle).stringValue: @(p->live_input_style().load()),
-        @(A2aParamCoarseStyle).stringValue: @(p->coarse_style().load()),
-        @(A2aParamFineStyle).stringValue: @(p->fine_style().load()),
+        @(A2aParamCoarseStyle).stringValue: @([self coarseStyle]),
+        @(A2aParamFineStyle).stringValue: @([self fineStyle]),
         @(A2aParamCoarseFineCutoff).stringValue: @(p->coarse_fine_cutoff().load()),
         @(A2aParamMirrorObeysRole).stringValue: @(p->mirror_obeys_role().load() ? 1 : 0),
         @(A2aParamMirrorMode).stringValue: @(_mirrorMode),
@@ -922,7 +924,17 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 - (BOOL)handleScriptMessage:(NSString*)type body:(NSDictionary*)body {
     HelloA2aProcessor* p = _processor;
 
-    if ([type isEqualToString:@"param"]) {
+    if ([type isEqualToString:@"midiRelative"]) {
+        NSString* target = body[@"id"];
+        NSNumber* amount = body[@"delta"];
+        if ([target isKindOfClass:NSString.class] && [amount isKindOfClass:NSNumber.class] &&
+            (amount.intValue >= -64 && amount.intValue <= 63 && amount.intValue != 0)) {
+            [self applyMidiRelative:target delta:amount.intValue];
+        }
+    } else if ([type isEqualToString:@"midiFeedback"]) {
+        [self sendMidiFeedback:body];
+        return YES;
+    } else if ([type isEqualToString:@"param"]) {
         [self applyParam:[body[@"index"] intValue] value:[body[@"value"] floatValue]];
     } else if ([type isEqualToString:@"resetGenerationParams"]) {
         [self resetGenerationParams];
@@ -1079,6 +1091,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         } else if ([NSPropertyListSerialization propertyList:value isValidForFormat:NSPropertyListBinaryFormat_v1_0]) {
             prefs[key] = value;
         } else {
+            NSLog(@"Rejected invalid UI preference: %@", key);
             return YES;
         }
         [defaults setObject:prefs forKey:kUiPrefsKey];
@@ -1803,6 +1816,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         if (notification->messageID == kMIDIMsgSetupChanged) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [weakSelf connectMidiSources];
+                [weakSelf sendEvent:@"midiSetupChanged" value:[NSNull null]];
             });
         }
     });
@@ -1810,6 +1824,9 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         NSLog(@"[hello_a2a] Failed to create MIDI client: %d", (int)status);
         return;
     }
+
+    status = MIDIOutputPortCreate(_midiClient, CFSTR("HelloA2a Out"), &_midiOutputPort);
+    if (status != noErr) NSLog(@"[hello_a2a] Failed to create MIDI output port: %d", (int)status);
 
     status = MIDIInputPortCreateWithProtocol(_midiClient, CFSTR("HelloA2a In"), kMIDIProtocol_1_0, &_midiInputPort,
         ^(const MIDIEventList* evtList, void* srcConnRefCon) {
@@ -1830,8 +1847,17 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
                         type = @"note";
                     }
                     if (!type) continue;
-                    NSDictionary* event = @{@"type": type, @"channel": @(channel), @"number": @(data1), @"value": @(data2)};
+                    SInt32 sourceID = (SInt32)(intptr_t)srcConnRefCon;
                     dispatch_async(dispatch_get_main_queue(), ^{
+                        NSMutableDictionary* event = [@{@"type": type, @"channel": @(channel), @"number": @(data1), @"value": @(data2)} mutableCopy];
+                        if (sourceID != 0) event[@"source"] = @(sourceID);
+                        MIDIObjectRef source = 0;
+                        MIDIObjectType objectType;
+                        CFStringRef displayName = NULL;
+                        if (MIDIObjectFindByUniqueID(sourceID, &source, &objectType) == noErr &&
+                            MIDIObjectGetStringProperty(source, kMIDIPropertyDisplayName, &displayName) == noErr && displayName) {
+                            event[@"sourceName"] = CFBridgingRelease(displayName);
+                        }
                         [weakSelf sendEvent:@"midiEvent" value:event];
                     });
                 }
@@ -1852,7 +1878,69 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     for (ItemCount i = 0; i < sourceCount; ++i) {
         MIDIEndpointRef source = MIDIGetSource(i);
         MIDIPortDisconnectSource(_midiInputPort, source);
-        MIDIPortConnectSource(_midiInputPort, source, NULL);
+        SInt32 sourceID = 0;
+        if (MIDIObjectGetIntegerProperty(source, kMIDIPropertyUniqueID, &sourceID) != noErr) sourceID = 0;
+        MIDIPortConnectSource(_midiInputPort, source, (void*)(intptr_t)sourceID);
+    }
+}
+
+/// Runs on the main thread, so fast relative messages accumulate against the
+/// actual native value rather than a potentially stale UI snapshot.
+- (void)applyMidiRelative:(NSString*)target delta:(int)delta {
+    if ([target isEqualToString:@"macroTweak"] || [target isEqualToString:@"fineTweak"]) {
+        BOOL macro = [target isEqualToString:@"macroTweak"];
+        int current = macro ? _processor->get_style_variant() : _processor->get_style_sub_variant();
+        [self applyParam:macro ? A2aParamStyleVariant : A2aParamStyleSubVariant
+                   value:(current + delta + kVariantCount) % kVariantCount];
+        return;
+    }
+    if ([target isEqualToString:@"mirror"]) {
+        float value = _mirrorGuided ? ([self coarseStyle] + [self fineStyle] + 2.0f) / 4.0f : _processor->live_input_style().load();
+        [self setMirror:std::clamp(value + delta * 0.01f, 0.0f, 1.0f)];
+        return;
+    }
+    if ([target isEqualToString:@"coarseStyle"] || [target isEqualToString:@"fineStyle"]) {
+        BOOL coarse = [target isEqualToString:@"coarseStyle"];
+        float current = coarse ? [self coarseStyle] : [self fineStyle];
+        [self setStyle:coarse ? A2aParamCoarseStyle : A2aParamFineStyle value:current - delta * 0.02f];
+        return;
+    }
+    NSDictionary* indices = @{@"temperature": @(A2aParamTemperature), @"topk": @(A2aParamTopK),
+        @"coherence": @(A2aParamDadAlpha), @"style": @(A2aParamCfgMusicCoCa), @"input": @(A2aParamCfgAudio),
+        @"role": @(A2aParamCfgRole), @"inputGain": @(A2aParamInputGainDb), @"outputGain": @(A2aParamOutputGainDb)};
+    NSNumber* index = indices[target];
+    if (!index) return;
+    const ParamSpec* spec = specForParam(index.intValue);
+    NSNumber* current = [self paramsState][index.stringValue];
+    if (!spec || !current) return;
+    // Strength knobs use 0.5% of their range per detent. Their displayed
+    // parameter step is too coarse for incremental encoders (2–5%).
+    bool strength = [target isEqualToString:@"style"] || [target isEqualToString:@"input"] || [target isEqualToString:@"role"];
+    double step = strength ? (spec->max - spec->min) / 200.0 : spec->step;
+    [self applyParam:index.intValue value:std::clamp(current.doubleValue + delta * step, spec->min, spec->max)];
+}
+
+/// Only send to the sole destination of the source's entity. Never broadcast to
+/// unrelated endpoints or guess how to pair virtual/multi-port devices.
+- (void)sendMidiFeedback:(NSDictionary*)body {
+    NSNumber *sourceID = body[@"source"], *channel = body[@"channel"], *number = body[@"number"], *value = body[@"value"];
+    if (!_midiOutputPort || ![sourceID isKindOfClass:NSNumber.class] || sourceID.intValue == 0 ||
+        ![channel isKindOfClass:NSNumber.class] || ![number isKindOfClass:NSNumber.class] || ![value isKindOfClass:NSNumber.class] ||
+        channel.intValue < 0 || channel.intValue > 15 || number.intValue < 0 || number.intValue > 127 || value.intValue < 0 || value.intValue > 127) return;
+    MIDIObjectRef source = 0;
+    MIDIObjectType type;
+    MIDIEntityRef entity = 0;
+    if (MIDIObjectFindByUniqueID(sourceID.intValue, &source, &type) != noErr || type != kMIDIObjectType_Source ||
+        MIDIEndpointGetEntity((MIDIEndpointRef)source, &entity) != noErr || !entity ||
+        MIDIEntityGetNumberOfDestinations(entity) != 1) return;
+    MIDIEndpointRef destination = MIDIEntityGetDestination(entity, 0);
+    Byte bytes[] = {(Byte)(0xB0 | channel.intValue), (Byte)number.intValue, (Byte)value.intValue};
+    alignas(MIDIPacketList) Byte buffer[256];
+    MIDIPacketList* list = (MIDIPacketList*)buffer;
+    MIDIPacket* packet = MIDIPacketListInit(list);
+    if (MIDIPacketListAdd(list, sizeof(buffer), packet, 0, sizeof(bytes), bytes)) {
+        OSStatus status = MIDISend(_midiOutputPort, destination, list);
+        if (status != noErr) NSLog(@"[hello_a2a] MIDI feedback failed: %d", (int)status);
     }
 }
 

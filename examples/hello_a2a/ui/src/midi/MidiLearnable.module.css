@@ -43,18 +43,70 @@
   border-width: 3px;
 }
 
-/* Pinned inside the outline's top-right corner. CSS can't read one edge out
-   of --learn-inset, so this takes the outline's whole inset and frees the
-   bottom and left. */
+/* Keep the mapping and mode inside the control's top-right corner. */
 .badge {
   position: absolute;
   inset: var(--learn-inset, 1px);
   bottom: auto;
   left: auto;
+  max-width: 100%;
+  box-sizing: border-box;
   z-index: 2;
-  padding: 1px 5px;
+  padding: 1px 3px;
   background: var(--learn-color);
   color: white;
   font-size: 10px;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  pointer-events: auto;
+}
+
+.badge > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modeButton,
+.modeLetter {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 13px;
+  height: 14px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 2px;
+  background: rgb(0 0 0 / 0.24);
+  color: white;
+  font:
+    700 9px/1 system-ui,
+    sans-serif;
+}
+
+.modeButton {
+  cursor: pointer;
+}
+.modeButton:hover {
+  background: rgb(0 0 0 / 0.42);
+}
+.modeButton:focus-visible {
+  outline: 2px solid #222;
+}
+
+.spinner {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid rgb(255 255 255 / 0.5);
+  border-top-color: white;
+  border-radius: 50%;
+  animation: midi-spin 0.7s linear infinite;
+}
+
+@keyframes midi-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }

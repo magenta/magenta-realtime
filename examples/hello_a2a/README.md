@@ -75,3 +75,33 @@ Unset flags keep the app's defaults (or, for `--cfg`, `--distilled` and
 ### Virtual Capacity & Playout Cushion
 
 The `--virtual_capacity` flag sets the size of the playback ring buffers. The ring is primed to this level before playback starts to act as a buffer against slow model steps (underrun cushion).
+
+MIDI feedback is sent for mapped continuous controls and roles to the matching CoreMIDI
+source's sole destination. Older mappings acquire a feedback destination the
+next time that control sends MIDI; re-learn a mapping to change its source.
+Devices with ambiguous or unpaired MIDI endpoints do not receive feedback. MIDI
+input matches the learned source when one is known; legacy mappings without a
+source bind on first use. On a MIDI Fighter Twister,
+the default channel 4 bank notifications trigger a refresh; a custom system
+channel cannot be detected automatically. Continuous-control feedback uses the
+mapped CC and channel to update Twister value rings; role indicators may use
+explicitly configured feedback routes.
+
+When learning a continuous knob, three CC values in the relative detection
+range (47–81, except 64) select relative mode; an outside value selects absolute
+mode. The ranges overlap absolute controllers, so detection is a heuristic. Turn slowly while learning a
+velocity-sensitive encoder, or use the A/R badge to correct the mode. The choice
+is retained during normal use. Relative mode accepts the Twister's centered
+format, including accelerated steps. Other formats require a different configuration.
+Macro and Fine in Style tweaks are relative-only: map each number display to
+an encoder and its Reset button to a separate switch. Mapped continuous controls send value feedback, including in relative mode.
+For relative encoders, feedback near the midpoint is rounded by at most two
+MIDI units to reduce overlap with the most common relative encoder steps.
+Accelerated steps can still overlap feedback values.
+Style tweak rings show the signed range from −512 to 511 around a centre of
+zero. Their 1,024 positions are approximated by 7-bit MIDI feedback.
+Role mappings send their current on/off state to the mapped controller. A
+mapping may include explicit `feedbackRoutes` when indicator addresses differ
+from the input or when several LEDs represent the same control; each route
+specifies a CC channel, number, on value, and off value. This supports Twister
+bank-specific brightness feedback without changing the saved button colors.

@@ -64,6 +64,14 @@ export interface A2aSettingsPayload {
 
 export type A2aMessage =
   | {type: 'uiReady'}
+  | {type: 'midiRelative'; id: string; delta: number}
+  | {
+      type: 'midiFeedback';
+      source: number;
+      channel: number;
+      number: number;
+      value: number;
+    }
   | {type: 'log'; value: string}
   | {type: 'param'; index: A2aParamIndex; value: number}
   | {type: 'resetGenerationParams'}
@@ -136,6 +144,16 @@ export interface MidiMapping {
   type: MidiEvent['type'];
   channel: number;
   number: number;
+  /** CoreMIDI source ID, absent on older mappings. */
+  source?: number;
+  mode?: 'absolute' | 'relative';
+  /** Optional CC destinations for a mapped toggle's on/off feedback. */
+  feedbackRoutes?: Array<{
+    channel: number;
+    number: number;
+    on: number;
+    off: number;
+  }>;
 }
 
 /** Preferences the UI owns; native just stores them. */
@@ -272,6 +290,8 @@ export interface MidiEvent {
   channel: number;
   number: number;
   value: number;
+  source?: number;
+  sourceName?: string;
 }
 
 /** Every key is optional: each push carries only what changed. */
@@ -351,6 +371,7 @@ export interface A2aNativeEvents {
   frame: A2aFrame;
   calibrationLog: CalibrationLogEntry;
   midiEvent: MidiEvent;
+  midiSetupChanged: null;
   /** The Processor restarted (reset, model or settings change); frame time starts over. */
   timelineReset: null;
   /** Id of the user preset just saved; sent after `promptPresets` includes it. */
