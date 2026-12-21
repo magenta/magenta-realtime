@@ -4,10 +4,11 @@ import {Fragment} from 'react';
 import {A2aParamIndex} from '../ipc';
 import {type A2aState, sendParam} from '../hooks/useA2aState';
 import styles from './StyleTweaksSection.module.css';
+import {MidiLearnable} from '../midi/MidiLearnable';
 
 const WHEELS = [
-  {label: 'Macro', index: A2aParamIndex.StyleVariant},
-  {label: 'Fine', index: A2aParamIndex.StyleSubVariant},
+  {label: 'Macro', index: A2aParamIndex.StyleVariant, midiId: 'macroTweak'},
+  {label: 'Fine', index: A2aParamIndex.StyleSubVariant, midiId: 'fineTweak'},
 ] as const;
 
 /** Native offsets the style tokens by each variant modulo this, so variants
@@ -41,7 +42,7 @@ export function StyleTweaksSection({state}: {state: A2aState}) {
         </Tooltip>
       </span>
       <div className={styles.wheels}>
-        {WHEELS.map(({label, index}) => {
+        {WHEELS.map(({label, index, midiId}) => {
           const value = toSigned(state.params[index] ?? 0);
           return (
             <Fragment key={index}>
@@ -54,13 +55,13 @@ export function StyleTweaksSection({state}: {state: A2aState}) {
               >
                 <Remove fontSize="small" />
               </button>
-              <div className={styles.drum}>
+              <MidiLearnable id={midiId} className={styles.drum}>
                 <div className={styles.face}>
                   <span>{toSigned(value - 1)}</span>
                   <span>{value}</span>
                   <span>{toSigned(value + 1)}</span>
                 </div>
-              </div>
+              </MidiLearnable>
               <button
                 type="button"
                 className={`panelButton ${styles.step}`}
@@ -69,15 +70,17 @@ export function StyleTweaksSection({state}: {state: A2aState}) {
               >
                 <Add fontSize="small" />
               </button>
-              <button
-                type="button"
-                className={`panelButton ${styles.step}`}
-                aria-label={`Reset ${label}`}
-                disabled={value === 0}
-                onClick={() => sendParam(index, 0)}
-              >
-                <RestartAlt fontSize="small" />
-              </button>
+              <MidiLearnable id={`${midiId}Reset`}>
+                <button
+                  type="button"
+                  className={`panelButton ${styles.step}`}
+                  aria-label={`Reset ${label}`}
+                  disabled={value === 0}
+                  onClick={() => sendParam(index, 0)}
+                >
+                  <RestartAlt fontSize="small" />
+                </button>
+              </MidiLearnable>
             </Fragment>
           );
         })}

@@ -30,6 +30,7 @@ import {MidiLearnProvider, useMidiLearnState} from './midi/useMidiLearn';
 import {AudioDevicesSection} from './sections/AudioDevicesSection';
 import {CalibrationSection} from './sections/CalibrationSection';
 import {EngineSettingsSection} from './sections/EngineSettingsSection';
+import {MidiFeedbackSection} from './sections/MidiFeedbackSection';
 import {
   GenerationDevSection,
   GenerationSection,
@@ -45,6 +46,8 @@ import {RoleSection} from './sections/RoleSection';
 import {StatsSection} from './sections/StatsSection';
 import {StyleTweaksSection} from './sections/StyleTweaksSection';
 import styles from './App.module.css';
+
+const EMPTY_MIDI_MAPPINGS = {};
 
 function formatMinutes(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -62,14 +65,18 @@ export default function App() {
   const [calibrating, setCalibrating] = useState(false);
   const [settings, setSettings] = useState(false);
   const [micCalibration, setMicCalibration] = useState(DEFAULT_MIC_CALIBRATION);
-  const presets = usePresets(state);
   const canSave = !!state.canSave;
-  const midi = useMidiLearnState(state.uiPrefs?.midiMappings ?? {}, {
-    presetIds: new Set(
-      state.promptPresets?.flatMap(g => g.presets.map(pr => pr.id)),
-    ),
-    paramSpecs: state.paramSpecs,
-  });
+  const midi = useMidiLearnState(
+    state.uiPrefs?.midiMappings ?? EMPTY_MIDI_MAPPINGS,
+    {
+      presetIds: new Set(
+        state.promptPresets?.flatMap(g => g.presets.map(pr => pr.id)),
+      ),
+      paramSpecs: state.paramSpecs,
+    },
+    state,
+  );
+  const presets = usePresets(state, midi.removeMapping);
   const closeCalibration = () => {
     if (state.isCalibrating) postA2aMessage({type: 'cancelCalibration'});
     setCalibrating(false);
@@ -299,6 +306,7 @@ export default function App() {
                   <div className={styles.page} hidden={!settings}>
                     <StyleTweaksSection state={state} />
                     <GenerationSection state={state} />
+                    <MidiFeedbackSection state={state} />
                   </div>
                 </ScrollFade>
               </>

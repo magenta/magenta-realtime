@@ -1,7 +1,9 @@
+import {isRelativeStep} from './detectMidiMode';
 import {sendParam} from '../hooks/useA2aState';
 import {
   A2aParamIndex,
   type MidiEvent,
+  type MidiMapping,
   type ParamSpec,
   postA2aMessage,
 } from '../ipc';
@@ -17,6 +19,12 @@ const KNOB_PARAMS = {
   inputGain: A2aParamIndex.InputGainDb,
   outputGain: A2aParamIndex.OutputGainDb,
 } as const;
+
+export const isContinuousTarget = (id: string) =>
+  id in KNOB_PARAMS ||
+  ['mirror', 'coarseStyle', 'fineStyle', 'macroTweak', 'fineTweak'].includes(
+    id,
+  );
 
 const PRESET_PREFIX = 'preset:';
 const ROLE_PREFIX = 'role:';
@@ -63,7 +71,29 @@ export function runMidiTarget(
   id: string,
   event: MidiEvent,
   ctx: MidiTargetContext,
+  mapping?: MidiMapping,
 ): void {
+  if (isContinuousTarget(id) && mapping?.mode === 'relative') {
+    if (event.type === 'cc' && isRelativeStep(event.value)) {
+      postA2aMessage({
+        type: 'midiRelative',
+        id,
+        delta: event.value - 64,
+      });
+    }
+    return;
+  }
+  if (id === 'macroTweakReset' || id === 'fineTweakReset') {
+    if (event.type === 'note' || event.value > 0) {
+      sendParam(
+        id === 'macroTweakReset'
+          ? A2aParamIndex.StyleVariant
+          : A2aParamIndex.StyleSubVariant,
+        0,
+      );
+    }
+    return;
+  }
   if (id === 'mirror') {
     if (event.type !== 'cc') return;
     postA2aMessage({
