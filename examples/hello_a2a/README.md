@@ -95,9 +95,9 @@ is retained during normal use. Relative mode accepts the Twister's centered
 format, including accelerated steps. Other formats require a different configuration.
 Macro and Fine in Style tweaks are relative-only: map each number display to
 an encoder and its Reset button to a separate switch. Mapped continuous controls send value feedback, including in relative mode.
-For relative encoders, feedback near the midpoint is rounded by at most two
-MIDI units to reduce overlap with the most common relative encoder steps.
-Accelerated steps can still overlap feedback values.
+Feedback is enabled by default for each connected MIDI source. If a device echoes
+incoming MIDI and causes a loop, turn off MIDI Thru on that device or disable its
+feedback in Settings → MIDI feedback. Disabling feedback leaves MIDI input active.
 Style tweak rings show the signed range from −512 to 511 around a centre of
 zero. Their 1,024 positions are approximated by 7-bit MIDI feedback.
 Role mappings send their current on/off state to the mapped controller. A

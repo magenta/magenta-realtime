@@ -1,12 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {A2aState} from '../hooks/useA2aState';
 import {onNativeEvent} from '../hooks/useA2aState';
-import {
-  A2aParamIndex as P,
-  postA2aMessage,
-  type MidiEvent,
-  type MidiMapping,
-} from '../ipc';
+import {A2aParamIndex as P, postA2aMessage, type MidiMapping} from '../ipc';
 import type {MidiMappings} from './useMidiLearn';
 
 const KNOBS: Record<string, P> = {
@@ -70,22 +65,12 @@ export function feedbackMessage(
     return;
   const value = feedbackValue(id, state);
   if (value === undefined || !Number.isFinite(value)) return;
-  // Avoid the most common relative tick values in ring feedback. Accelerated
-  // ticks can still overlap feedback, so echo filtering remains imperfect.
-  const output =
-    mapping.mode === 'relative' && value >= 61 && value <= 67 && value !== 64
-      ? value <= 61
-        ? 60
-        : value <= 65
-          ? 64
-          : 68
-      : value;
   return {
     type: 'midiFeedback' as const,
     source: mapping.source,
     channel: mapping.channel,
     number: mapping.number,
-    value: output,
+    value,
   };
 }
 
@@ -99,9 +84,9 @@ export function feedbackMessages(
   if (role && ['auto', 'drums', 'bass', 'other'].includes(role)) {
     if (
       !Array.isArray(state.roles) ||
-      mapping.type !== 'cc' ||
       mapping.source === undefined ||
-      mapping.source === 0
+      mapping.source === 0 ||
+      (mapping.type !== 'cc' && !mapping.feedbackRoutes)
     )
       return [];
     const active =
@@ -132,63 +117,73 @@ export function feedbackMessages(
   return message ? [message] : [];
 }
 
-type EchoEntry = {value: number; time: number};
-
-/** Limit the time in which a matching input can be treated as feedback echo. */
-export function isRecentFeedbackEcho(
-  entries: EchoEntry[],
-  value: number,
-  now: number,
-) {
-  const index = entries.findIndex(
-    entry =>
-      entry.value === value && now - entry.time >= 0 && now - entry.time < 25,
-  );
-  if (index < 0) return false;
-  entries.splice(index, 1);
-  return true;
-}
-
 export function useMidiFeedback(mappings: MidiMappings, state: A2aState) {
   const sent = useRef(new Map<string, number>());
-  const history = useRef(new Map<string, EchoEntry[]>());
+  const requests = useRef(new Map<string, number>());
+  const nextRequest = useRef(0);
+  const retries = useRef(new Map<string, {value: number; count: number}>());
   const previousMappings = useRef('');
   const [generation, setGeneration] = useState(0);
   const refresh = useCallback(() => {
     sent.current.clear();
+    requests.current.clear();
+    retries.current.clear();
     setGeneration(n => n + 1);
   }, []);
   useEffect(() => onNativeEvent('midiSetupChanged', refresh), [refresh]);
   useEffect(() => {
-    const signature = JSON.stringify(mappings);
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const unsubscribe = onNativeEvent('midiFeedbackFailed', message => {
+      const key = `${message.source}:${message.channel}:${message.number}`;
+      if (requests.current.get(key) !== message.requestId) return;
+      const retry = retries.current.get(key);
+      const count = retry?.value === message.value ? retry.count : 0;
+      retries.current.set(key, {value: message.value, count: count + 1});
+      const timer = setTimeout(
+        () => {
+          timers.delete(timer);
+          if (requests.current.get(key) !== message.requestId) return;
+          sent.current.delete(key);
+          setGeneration(n => n + 1);
+        },
+        count < 3 ? 100 * (count + 1) : 30000,
+      );
+      timers.add(timer);
+    });
+    return () => {
+      unsubscribe();
+      timers.forEach(clearTimeout);
+    };
+  }, []);
+  useEffect(() => {
+    const disabled = state.uiPrefs?.midiFeedbackDisabled ?? {};
+    const signature = JSON.stringify([mappings, disabled]);
     if (signature !== previousMappings.current) {
       sent.current.clear();
+      requests.current.clear();
+      retries.current.clear();
       previousMappings.current = signature;
     }
+    const outputs = new Map<
+      string,
+      NonNullable<ReturnType<typeof feedbackMessage>>
+    >();
     for (const [id, mapping] of Object.entries(mappings)) {
       for (const message of feedbackMessages(id, mapping, state)) {
+        if (disabled[String(message.source)] === true) continue;
         const key = `${message.source}:${message.channel}:${message.number}`;
-        if (sent.current.get(key) === message.value) continue;
-        sent.current.set(key, message.value);
-        const now = performance.now();
-        const recent = (history.current.get(key) ?? []).filter(
-          entry => now - entry.time < 25,
-        );
-        recent.push({
-          value: message.value,
-          time: now,
-        });
-        history.current.set(key, recent.slice(-32));
-        postA2aMessage(message);
+        outputs.set(key, message);
       }
     }
+    for (const [key, message] of outputs) {
+      if (sent.current.get(key) === message.value) continue;
+      if (retries.current.get(key)?.value !== message.value)
+        retries.current.delete(key);
+      sent.current.set(key, message.value);
+      const requestId = ++nextRequest.current;
+      requests.current.set(key, requestId);
+      postA2aMessage({...message, requestId});
+    }
   }, [mappings, state, generation]);
-  const isEcho = useCallback((event: MidiEvent) => {
-    if (event.type !== 'cc' || event.source === undefined) return false;
-    const entries =
-      history.current.get(`${event.source}:${event.channel}:${event.number}`) ??
-      [];
-    return isRecentFeedbackEcho(entries, event.value, performance.now());
-  }, []);
-  return {refresh, isEcho};
+  return {refresh};
 }

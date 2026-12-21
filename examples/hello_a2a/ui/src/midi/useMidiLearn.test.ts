@@ -12,6 +12,7 @@ const harness = vi.hoisted(() => ({
 }));
 vi.mock('react', () => ({
   createContext: () => ({}),
+  useCallback: (fn: unknown) => fn,
   useContext: () => null,
   useRef: (initial: unknown) => {
     const i = harness.index++;
@@ -329,6 +330,64 @@ describe('one-shot MIDI learning', () => {
   });
   it('refreshes feedback on role button release', () => {
     mappings = {'role:bass': {type: 'cc', channel: 0, number: 40, source: 42}};
+    render();
+    input(ev(40, 0));
+    expect(harness.refresh).not.toHaveBeenCalled();
+    input(ev(40, 127));
+    input(ev(40, 0));
+    expect(harness.refresh).toHaveBeenCalledOnce();
+  });
+  it('removes a preset mapping without losing a concurrently bound source', () => {
+    mappings = {
+      temperature: {type: 'cc', channel: 0, number: 40},
+      'preset:old': {type: 'note', channel: 0, number: 7},
+    };
+    const midi = render();
+    input(ev(40, 100));
+    midi.removeMapping('preset:old');
+    expect(mappings.temperature.source).toBe(42);
+    expect(mappings['preset:old']).toBeUndefined();
+  });
+  it('reassigns only the matching source, retaining a source-less mapping', () => {
+    mappings = {
+      old: {type: 'cc', channel: 0, number: 40, source: 42},
+      legacy: {type: 'cc', channel: 0, number: 40},
+    };
+    let midi = render();
+    midi.setLearning(true);
+    midi = render();
+    midi.select('play');
+    render();
+    input(ev(40, 100));
+    expect(mappings.old).toBeUndefined();
+    expect(mappings.legacy).toBeDefined();
+    expect(mappings.play.source).toBe(42);
+  });
+  it('continues receiving from a controller with feedback disabled', () => {
+    mappings = {
+      temperature: {
+        type: 'cc',
+        channel: 0,
+        number: 40,
+        source: 42,
+        mode: 'absolute',
+      },
+    };
+    harness.index = 0;
+    useMidiLearnState(mappings, ctx, {
+      ...state,
+      uiPrefs: {midiFeedbackDisabled: {'42': true}},
+    });
+    input(ev(40, 100));
+    expect(harness.run).toHaveBeenCalledOnce();
+  });
+  it('refreshes after releasing a role button used to learn the mapping', () => {
+    let midi = render();
+    midi.setLearning(true);
+    midi = render();
+    midi.select('role:bass');
+    render();
+    input(ev(40, 127));
     render();
     input(ev(40, 0));
     expect(harness.refresh).toHaveBeenCalledOnce();

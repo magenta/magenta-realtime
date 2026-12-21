@@ -71,6 +71,7 @@ export type A2aMessage =
       channel: number;
       number: number;
       value: number;
+      requestId: number;
     }
   | {type: 'log'; value: string}
   | {type: 'param'; index: A2aParamIndex; value: number}
@@ -160,6 +161,8 @@ export interface MidiMapping {
 export interface UiPrefs {
   /** Learned MIDI controls, keyed by control ID (see midiTargets.ts). */
   midiMappings: Record<string, MidiMapping>;
+  /** Source IDs whose MIDI output feedback is disabled. */
+  midiFeedbackDisabled: Record<string, boolean>;
 }
 export type UiPrefKey = keyof UiPrefs;
 
@@ -296,6 +299,7 @@ export interface MidiEvent {
 
 /** Every key is optional: each push carries only what changed. */
 export interface A2aNativeState {
+  midiSources?: Array<{id: number; name: string}>;
   update?: AppUpdate;
   params?: Partial<Record<A2aParamIndex, number>>;
   /** Ranges and defaults for the params shown as controls; native owns them. */
@@ -372,6 +376,14 @@ export interface A2aNativeEvents {
   calibrationLog: CalibrationLogEntry;
   midiEvent: MidiEvent;
   midiSetupChanged: null;
+  midiFeedbackFailed: {
+    source: number;
+    channel: number;
+    number: number;
+    value: number;
+    requestId: number;
+  };
+  presetDeleted: string;
   /** The Processor restarted (reset, model or settings change); frame time starts over. */
   timelineReset: null;
   /** Id of the user preset just saved; sent after `promptPresets` includes it. */

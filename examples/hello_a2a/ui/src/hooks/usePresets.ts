@@ -1,12 +1,8 @@
 import {useEffect, useState} from 'react';
 import {type PresetGroup, postA2aMessage} from '../ipc';
-import {onNativeEvent, sendUiPref, type A2aState} from './useA2aState';
-import {
-  defaultName,
-  deletePreset,
-  renamePreset,
-  uniqueName,
-} from '../userPresets';
+import {onNativeEvent, type A2aState} from './useA2aState';
+import {presetTargetId} from '../midi/midiTargets';
+import {defaultName, renamePreset, uniqueName} from '../userPresets';
 
 const USER_GROUP_LABEL = 'Custom';
 
@@ -19,13 +15,21 @@ function groupLabel(group: PresetGroup) {
  * Preset browsing, saving, renaming and deleting, so views only render. A
  * saved preset opens in the user group with its title being renamed.
  */
-export function usePresets(state: A2aState) {
+export function usePresets(
+  state: A2aState,
+  removeMapping: (id: string) => void,
+) {
   const groups = state.promptPresets ?? [];
   const userPresets = groups.find(g => g.user)?.presets ?? [];
   const [picked, setCategory] = useState<string>();
   const group = groups.find(g => groupLabel(g) === picked) ?? groups[0];
 
   const [renamingId, setRenamingId] = useState<string>();
+  useEffect(
+    () =>
+      onNativeEvent('presetDeleted', id => removeMapping(presetTargetId(id))),
+    [removeMapping],
+  );
   useEffect(
     () =>
       onNativeEvent('presetSaved', id => {
@@ -54,12 +58,6 @@ export function usePresets(state: A2aState) {
     if (title) postA2aMessage({type: 'renamePreset', id, title});
   };
   const remove = (id: string) => {
-    const {mappings} = deletePreset(
-      userPresets,
-      state.uiPrefs?.midiMappings ?? {},
-      id,
-    );
-    sendUiPref('midiMappings', mappings);
     postA2aMessage({type: 'deletePreset', id});
   };
 

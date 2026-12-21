@@ -5,7 +5,6 @@ import {
   feedbackMessage,
   feedbackMessages,
   feedbackValue,
-  isRecentFeedbackEcho,
 } from './useMidiFeedback';
 
 const state = (
@@ -86,6 +85,13 @@ describe('MIDI feedback values', () => {
       ),
     ).toEqual([24, 24]);
     expect(
+      feedbackMessages(
+        'role:bass',
+        {...mapping, type: 'note'},
+        state({}, {roles: ['bass']}),
+      ).map(m => m.value),
+    ).toEqual([47, 47]);
+    expect(
       feedbackMessages('role:bass', mapping, state({}, {roles: ['bass']})).map(
         m => [m.number, m.value],
       ),
@@ -151,33 +157,4 @@ describe('MIDI feedback values', () => {
       feedbackMessage('mirror', {...mapping, type: 'note'}, s),
     ).toBeUndefined();
   });
-  it('keeps relative feedback away from common encoder step messages', () => {
-    const spec = {min: 0, max: 127, step: 1, default: 64};
-    const mapping = {
-      type: 'cc' as const,
-      source: 123,
-      channel: 0,
-      number: 39,
-      mode: 'relative' as const,
-    };
-    for (let value = 0; value <= 127; value++) {
-      const s = state(
-        {[P.Temperature]: value},
-        {paramSpecs: {[P.Temperature]: spec}},
-      );
-      const feedback = feedbackMessage('temperature', mapping, s)!;
-      expect([61, 62, 63, 65, 66, 67]).not.toContain(feedback.value);
-      expect(Math.abs(feedback.value - value)).toBeLessThanOrEqual(2);
-    }
-  });
-});
-
-it('suppresses one recent echo only once, without suppressing later turns', () => {
-  const entries = [
-    {value: 68, time: 100},
-    {value: 70, time: 100},
-  ];
-  expect(isRecentFeedbackEcho(entries, 68, 110)).toBe(true);
-  expect(isRecentFeedbackEcho(entries, 68, 111)).toBe(false);
-  expect(isRecentFeedbackEcho(entries, 70, 125)).toBe(false);
 });

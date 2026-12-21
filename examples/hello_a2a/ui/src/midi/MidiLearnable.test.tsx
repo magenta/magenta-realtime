@@ -9,6 +9,7 @@ const base: MidiLearn = {
   selected: 'temperature',
   select: vi.fn(),
   setMode: vi.fn(),
+  removeMapping: vi.fn(),
   detecting: false,
   mappings: {
     temperature: {type: 'cc', channel: 0, number: 39, mode: 'relative'},

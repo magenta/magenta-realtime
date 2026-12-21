@@ -30,6 +30,14 @@ static NSString* const kUiPrefsKey = @"HelloA2a_UiPrefs";
 /// Estimated ADC/DAC and driver transport latency not included in CoreAudio's
 /// reported device latency properties.
 static const double kUnreportedIoLatencyMs = 25.0;
+enum class MidiFeedbackResult { sent, retry, unsupported };
+
+static bool isIntegerInRange(id value, double minimum, double maximum) {
+    if (![value isKindOfClass:NSNumber.class]) return false;
+    if (CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return false;
+    double number = [value doubleValue];
+    return std::isfinite(number) && number >= minimum && number <= maximum && std::trunc(number) == number;
+}
 
 /// Ceiling for the I/O offset everywhere it is set.
 static const float kMaxIoOffsetFrames = 6.0f;
@@ -307,10 +315,10 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         _guidanceAvailable = YES;
         // Taken before saved values are applied, so the Processor's own
         // initial values are the single source of defaults.
-        _defaultParams = [self paramsState];
         _classicMirror = _processor->live_input_style().load();
         _savedCoarseStyle = _processor->coarse_style().load();
         _savedFineStyle = _processor->fine_style().load();
+        _defaultParams = [self paramsState];
         [self restoreSavedParams];
         [self updateMirrorGuidance];
         [self applyLaunchOptions];
@@ -900,6 +908,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         if (update) [weakSelf sendStateUpdate:@{@"update": update}];
     }];
     [self sendStateUpdate:@{@"uiPrefs": [[NSUserDefaults standardUserDefaults] dictionaryForKey:kUiPrefsKey] ?: @{}}];
+    [self sendMidiSources];
     [self sendStateUpdate:@{@"paramSpecs": [self paramSpecsState]}];
     [self sendStateUpdate:[_onboarding initialState]];
     [self sendModelList];
@@ -927,12 +936,12 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     if ([type isEqualToString:@"midiRelative"]) {
         NSString* target = body[@"id"];
         NSNumber* amount = body[@"delta"];
-        if ([target isKindOfClass:NSString.class] && [amount isKindOfClass:NSNumber.class] &&
-            (amount.intValue >= -64 && amount.intValue <= 63 && amount.intValue != 0)) {
+        if ([target isKindOfClass:NSString.class] && isIntegerInRange(amount, -64, 63) && amount.intValue != 0) {
             [self applyMidiRelative:target delta:amount.intValue];
         }
     } else if ([type isEqualToString:@"midiFeedback"]) {
-        [self sendMidiFeedback:body];
+        if ([self sendMidiFeedback:body] == MidiFeedbackResult::retry)
+            [self sendEvent:@"midiFeedbackFailed" value:body];
         return YES;
     } else if ([type isEqualToString:@"param"]) {
         [self applyParam:[body[@"index"] intValue] value:[body[@"value"] floatValue]];
@@ -1670,12 +1679,17 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 - (void)deleteUserPreset:(NSString*)presetId {
     if (![self isUserPresetId:presetId]) return;
     NSString* path = [[self userPresetsDir] stringByAppendingPathComponent:[presetId stringByAppendingPathExtension:@"json"]];
-    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+    NSError* error = nil;
+    if (![[NSFileManager defaultManager] removeItemAtPath:path error:&error]) {
+        [self reportError:[NSString stringWithFormat:@"Couldn't delete the preset: %@", error.localizedDescription] kind:@"preset"];
+        return;
+    }
     if ([_currentPrompt[@"id"] isEqualToString:presetId]) {
         _currentPrompt = @{@"kind": @"unsaved", @"name": _currentPrompt[@"name"] ?: @""};
     }
     [self writeUserPresetOrder];
     [self sendPromptPresets];
+    [self sendEvent:@"presetDeleted" value:presetId];
 }
 
 /// Pauses playback, as Stop does; it stays paused after the preview.
@@ -1816,6 +1830,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         if (notification->messageID == kMIDIMsgSetupChanged) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [weakSelf connectMidiSources];
+                [weakSelf sendMidiSources];
                 [weakSelf sendEvent:@"midiSetupChanged" value:[NSNull null]];
             });
         }
@@ -1832,9 +1847,16 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
         ^(const MIDIEventList* evtList, void* srcConnRefCon) {
             const MIDIEventPacket* pkt = &evtList->packet[0];
             for (UInt32 i = 0; i < evtList->numPackets; ++i) {
-                for (UInt32 w = 0; w < pkt->wordCount; ++w) {
+                for (UInt32 w = 0; w < pkt->wordCount;) {
                     uint32_t word = pkt->words[w];
-                    if (((word >> 28) & 0xF) != 0x2) continue;  // MIDI 1.0 Channel Voice
+                    unsigned messageType = (word >> 28) & 0xF;
+                    // Skip complete UMP messages, not individual payload words.
+                    // Unknown/reserved types terminate this packet safely.
+                    unsigned length = messageType <= 2 ? 1 : messageType <= 4 ? 2 :
+                        (messageType == 5 || messageType == 0xD || messageType == 0xF) ? 4 : 0;
+                    if (!length || length > pkt->wordCount - w) break;
+                    w += length;
+                    if (messageType != 0x2) continue;  // MIDI 1.0 Channel Voice
                     uint8_t statusNibble = (word >> 16) & 0xF0;
                     uint8_t channel = (word >> 16) & 0x0F;
                     uint8_t data1 = (word >> 8) & 0x7F;
@@ -1854,7 +1876,7 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
                         MIDIObjectRef source = 0;
                         MIDIObjectType objectType;
                         CFStringRef displayName = NULL;
-                        if (MIDIObjectFindByUniqueID(sourceID, &source, &objectType) == noErr &&
+                        if (sourceID != 0 && MIDIObjectFindByUniqueID(sourceID, &source, &objectType) == noErr &&
                             MIDIObjectGetStringProperty(source, kMIDIPropertyDisplayName, &displayName) == noErr && displayName) {
                             event[@"sourceName"] = CFBridgingRelease(displayName);
                         }
@@ -1872,7 +1894,27 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 }
 
 /// Listens to every source; re-run when devices come and go.
+- (void)sendMidiSources {
+    NSMutableArray* sources = [NSMutableArray array];
+    for (ItemCount i = 0; i < MIDIGetNumberOfSources(); i++) {
+        MIDIEndpointRef source = MIDIGetSource(i);
+        SInt32 uniqueID = 0;
+        if (MIDIObjectGetIntegerProperty(source, kMIDIPropertyUniqueID, &uniqueID) != noErr || !uniqueID) continue;
+        MIDIEntityRef entity = 0;
+        if (MIDIEndpointGetEntity(source, &entity) != noErr || !entity || MIDIEntityGetNumberOfDestinations(entity) != 1) continue;
+        CFStringRef displayName = NULL;
+        NSString* name = MIDIObjectGetStringProperty(source, kMIDIPropertyDisplayName, &displayName) == noErr && displayName
+            ? CFBridgingRelease(displayName) : @"MIDI device";
+        [sources addObject:@{@"id": @(uniqueID), @"name": name}];
+    }
+    [self sendStateUpdate:@{@"midiSources": sources}];
+}
+
 - (void)connectMidiSources {
+    if (_midiClient && !_midiOutputPort) {
+        OSStatus status = MIDIOutputPortCreate(_midiClient, CFSTR("HelloA2a Out"), &_midiOutputPort);
+        if (status != noErr) NSLog(@"[hello_a2a] Failed to create MIDI output port: %d", (int)status);
+    }
     if (!_midiInputPort) return;
     ItemCount sourceCount = MIDIGetNumberOfSources();
     for (ItemCount i = 0; i < sourceCount; ++i) {
@@ -1922,18 +1964,29 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
 
 /// Only send to the sole destination of the source's entity. Never broadcast to
 /// unrelated endpoints or guess how to pair virtual/multi-port devices.
-- (void)sendMidiFeedback:(NSDictionary*)body {
+- (MidiFeedbackResult)sendMidiFeedback:(NSDictionary*)body {
     NSNumber *sourceID = body[@"source"], *channel = body[@"channel"], *number = body[@"number"], *value = body[@"value"];
-    if (!_midiOutputPort || ![sourceID isKindOfClass:NSNumber.class] || sourceID.intValue == 0 ||
-        ![channel isKindOfClass:NSNumber.class] || ![number isKindOfClass:NSNumber.class] || ![value isKindOfClass:NSNumber.class] ||
-        channel.intValue < 0 || channel.intValue > 15 || number.intValue < 0 || number.intValue > 127 || value.intValue < 0 || value.intValue > 127) return;
+    if (!isIntegerInRange(sourceID, INT32_MIN, INT32_MAX) || sourceID.intValue == 0 ||
+        !isIntegerInRange(channel, 0, 15) || !isIntegerInRange(number, 0, 127) || !isIntegerInRange(value, 0, 127)) return MidiFeedbackResult::unsupported;
+    if (!_midiClient) return MidiFeedbackResult::unsupported;
+    if (!_midiOutputPort) {
+        OSStatus status = MIDIOutputPortCreate(_midiClient, CFSTR("HelloA2a Out"), &_midiOutputPort);
+        if (status != noErr) {
+            NSLog(@"[hello_a2a] Failed to create MIDI output port: %d", (int)status);
+            return MidiFeedbackResult::retry;
+        }
+    }
     MIDIObjectRef source = 0;
     MIDIObjectType type;
     MIDIEntityRef entity = 0;
-    if (MIDIObjectFindByUniqueID(sourceID.intValue, &source, &type) != noErr || type != kMIDIObjectType_Source ||
-        MIDIEndpointGetEntity((MIDIEndpointRef)source, &entity) != noErr || !entity ||
-        MIDIEntityGetNumberOfDestinations(entity) != 1) return;
+    if (MIDIObjectFindByUniqueID(sourceID.intValue, &source, &type) != noErr) return MidiFeedbackResult::retry;
+    if (type != kMIDIObjectType_Source) return MidiFeedbackResult::unsupported;
+    OSStatus entityStatus = MIDIEndpointGetEntity((MIDIEndpointRef)source, &entity);
+    if (entityStatus == kMIDIObjectNotFound) return MidiFeedbackResult::unsupported;
+    if (entityStatus != noErr) return MidiFeedbackResult::retry;
+    if (!entity || MIDIEntityGetNumberOfDestinations(entity) != 1) return MidiFeedbackResult::unsupported;
     MIDIEndpointRef destination = MIDIEntityGetDestination(entity, 0);
+    if (!destination) return MidiFeedbackResult::retry;
     Byte bytes[] = {(Byte)(0xB0 | channel.intValue), (Byte)number.intValue, (Byte)value.intValue};
     alignas(MIDIPacketList) Byte buffer[256];
     MIDIPacketList* list = (MIDIPacketList*)buffer;
@@ -1941,7 +1994,9 @@ static void applyModelMetadata(const std::string& modelDir, HelloA2aProcessor::C
     if (MIDIPacketListAdd(list, sizeof(buffer), packet, 0, sizeof(bytes), bytes)) {
         OSStatus status = MIDISend(_midiOutputPort, destination, list);
         if (status != noErr) NSLog(@"[hello_a2a] MIDI feedback failed: %d", (int)status);
+        return status == noErr ? MidiFeedbackResult::sent : MidiFeedbackResult::retry;
     }
+    return MidiFeedbackResult::retry;
 }
 
 @end

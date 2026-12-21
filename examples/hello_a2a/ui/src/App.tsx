@@ -30,6 +30,7 @@ import {MidiLearnProvider, useMidiLearnState} from './midi/useMidiLearn';
 import {AudioDevicesSection} from './sections/AudioDevicesSection';
 import {CalibrationSection} from './sections/CalibrationSection';
 import {EngineSettingsSection} from './sections/EngineSettingsSection';
+import {MidiFeedbackSection} from './sections/MidiFeedbackSection';
 import {
   GenerationDevSection,
   GenerationSection,
@@ -64,7 +65,6 @@ export default function App() {
   const [calibrating, setCalibrating] = useState(false);
   const [settings, setSettings] = useState(false);
   const [micCalibration, setMicCalibration] = useState(DEFAULT_MIC_CALIBRATION);
-  const presets = usePresets(state);
   const canSave = !!state.canSave;
   const midi = useMidiLearnState(
     state.uiPrefs?.midiMappings ?? EMPTY_MIDI_MAPPINGS,
@@ -76,6 +76,7 @@ export default function App() {
     },
     state,
   );
+  const presets = usePresets(state, midi.removeMapping);
   const closeCalibration = () => {
     if (state.isCalibrating) postA2aMessage({type: 'cancelCalibration'});
     setCalibrating(false);
@@ -305,6 +306,7 @@ export default function App() {
                   <div className={styles.page} hidden={!settings}>
                     <StyleTweaksSection state={state} />
                     <GenerationSection state={state} />
+                    <MidiFeedbackSection state={state} />
                   </div>
                 </ScrollFade>
               </>

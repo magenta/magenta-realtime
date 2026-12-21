@@ -1,4 +1,11 @@
-import {createContext, useContext, useEffect, useRef, useState} from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {onNativeEvent, sendUiPref} from '../hooks/useA2aState';
 import type {MidiEvent, MidiMapping} from '../ipc';
 import {
@@ -32,6 +39,7 @@ export interface MidiLearn {
   select: (id: string) => void;
   mappings: MidiMappings;
   setMode: (id: string, mode: 'absolute' | 'relative') => void;
+  removeMapping: (id: string) => void;
   detecting: boolean;
   detectionEvent?: MidiEvent;
 }
@@ -49,6 +57,11 @@ const sameMessage = (m: MidiMapping, e: MidiEvent) =>
   m.number === e.number &&
   (m.source === undefined || m.source === e.source);
 
+// Reassignment only replaces a mapping for this exact source. A source-less
+// legacy mapping is a fallback and must not be deleted for a known device.
+const sameAssignment = (m: MidiMapping, e: MidiEvent) =>
+  sameMessage(m, e) && m.source === e.source;
+
 const isTextField = (target: EventTarget | null) =>
   target instanceof HTMLInputElement ||
   target instanceof HTMLTextAreaElement ||
@@ -65,7 +78,7 @@ export function useMidiLearnState(
   target: MidiTargetContext,
   state: A2aState,
 ): MidiLearn {
-  const {refresh: refreshFeedback, isEcho} = useMidiFeedback(mappings, state);
+  const {refresh: refreshFeedback} = useMidiFeedback(mappings, state);
   const [learning, setLearningState] = useState(false);
   const [selected, setSelected] = useState<string>();
   const [detecting, setDetecting] = useState(false);
@@ -73,6 +86,7 @@ export function useMidiLearnState(
   const sample = useRef<{id: string; events: MidiEvent[]} | null>(null);
   const decided = useRef<string | undefined>();
   const armed = useRef<string | undefined>();
+  const pressedRoles = useRef(new Set<string>());
   const select = (id: string | undefined) => {
     if (id !== latest.current.selected || (id && armed.current !== id)) {
       armed.current = id;
@@ -94,7 +108,7 @@ export function useMidiLearnState(
     if (!mapping) return;
     const next: MidiMappings = {};
     for (const [otherId, other] of Object.entries(mappings)) {
-      if (otherId !== id && (!event || !sameMessage(other, event)))
+      if (otherId !== id && (!event || !sameAssignment(other, event)))
         next[otherId] = other;
     }
     next[id] = mapping;
@@ -124,10 +138,18 @@ export function useMidiLearnState(
     if (!on) select(undefined);
   };
 
+  const removeMapping = useCallback((id: string) => {
+    const current = latest.current.mappings;
+    if (!(id in current)) return;
+    const next = {...current};
+    delete next[id];
+    recordMappingSnapshot(latest.current, next);
+    sendUiPref('midiMappings', next);
+  }, []);
+
   useEffect(
     () =>
       onNativeEvent('midiEvent', event => {
-        if (isEcho(event)) return;
         const {learning, selected, mappings, target} = latest.current;
         // A Twister's default bank messages must never become mappings. Its
         // system channel can be configured, so only recognize the default.
@@ -187,13 +209,19 @@ export function useMidiLearnState(
           ) {
             const next: MidiMappings = {};
             for (const [id, m] of Object.entries(mappings)) {
-              if (!sameMessage(m, event)) next[id] = m;
+              if (!sameAssignment(m, event)) next[id] = m;
             }
             next[selected] = nextMapping;
             recordMappingSnapshot(latest.current, next);
             sendUiPref('midiMappings', next);
           }
           select(undefined);
+          if (
+            selected.startsWith('role:') &&
+            event.type === 'cc' &&
+            event.value > 0
+          )
+            pressedRoles.current.add(selected);
           for (const e of events)
             runMidiTarget(selected, e, target, nextMapping);
           return;
@@ -216,16 +244,14 @@ export function useMidiLearnState(
             recordMappingSnapshot(latest.current, next);
             sendUiPref('midiMappings', next);
           }
-          if (
-            id.startsWith('role:') &&
-            event.type === 'cc' &&
-            event.value === 0
-          )
-            refreshFeedback();
+          if (id.startsWith('role:') && event.type === 'cc') {
+            if (event.value > 0) pressedRoles.current.add(id);
+            else if (pressedRoles.current.delete(id)) refreshFeedback();
+          }
           runMidiTarget(id, event, target, mapping);
         }
       }),
-    [refreshFeedback, isEcho],
+    [refreshFeedback],
   );
 
   useEffect(() => {
@@ -282,6 +308,7 @@ export function useMidiLearnState(
     select,
     mappings,
     setMode,
+    removeMapping,
     detecting,
     detectionEvent,
   };
