@@ -227,10 +227,35 @@ using magentart::core::RealtimeRunner;
     [_audioEngine attachNode:_sourceNode];
     [_audioEngine connect:_sourceNode to:_audioEngine.mainMixerNode format:format];
 
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(audioConfigurationChanged:)
+        name:AVAudioEngineConfigurationChangeNotification object:_audioEngine];
+    [self startAudioEngine];
+}
+
+- (BOOL)startAudioEngine {
+    if (_audioEngine.running) return YES;
     NSError* error = nil;
     if (![_audioEngine startAndReturnError:&error]) {
         NSLog(@"Jam: AVAudioEngine failed to start: %@", error);
+        return NO;
     }
+    return YES;
+}
+
+- (void)audioConfigurationChanged:(NSNotification*)notification {
+    // AVAudioEngine can stop on a route change. Keep the 48 kHz source
+    // connected to the mixer and leave the runner's Play/Pause state alone.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (notification.object != self->_audioEngine) return;
+        if ([self startAudioEngine]) return;
+
+        // The new device may still be coming online. Retry once.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+            if (notification.object == self->_audioEngine) [self startAudioEngine];
+        });
+    });
 }
 
 // ─── CoreMIDI ────────────────────────────────────────────────────────────────
@@ -413,9 +438,12 @@ using magentart::core::RealtimeRunner;
 // ─── Lifecycle ───────────────────────────────────────────────────────────────
 
 - (void)applicationWillTerminate:(NSNotification*)notification {
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+        name:AVAudioEngineConfigurationChangeNotification object:_audioEngine];
+    [_audioEngine stop];
+    _audioEngine = nil;
     _engine.stop();
     _engine.unload();
-    [_audioEngine stop];
     if (_midiVirtualDest) MIDIEndpointDispose(_midiVirtualDest);
     if (_midiInputPort) MIDIPortDispose(_midiInputPort);
     if (_midiClient) MIDIClientDispose(_midiClient);
